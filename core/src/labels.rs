@@ -18,7 +18,7 @@ const LABELS: [&str; 9] = [
     "rentnerproxy.upstream-tls-server-name",
 ];
 const MAX_LABEL_BYTES: usize = 25_400;
-const MAX_DOMAINS: usize = 100;
+pub(super) const MAX_DOMAINS: usize = 100;
 
 pub(super) fn container_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(lower_hex)
@@ -57,7 +57,12 @@ fn canonical_domain(value: &str) -> bool {
         })
 }
 
-fn network_name(value: &str) -> bool {
+pub(super) fn canonical_proxy_domain(value: &str) -> bool {
+    canonical_domain(value)
+        && Url::parse(&format!("http://{value}")).is_ok_and(|url| url.host_str() == Some(value))
+}
+
+pub(super) fn network_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -152,10 +157,7 @@ fn domains(raw: &str, issues: &mut Vec<Issue>) -> Vec<String> {
         || raw.split(',').count() > MAX_DOMAINS
         || raw.split(',').any(|value| {
             let domain = value.trim().to_ascii_lowercase();
-            !canonical_domain(&domain)
-                || !Url::parse(&format!("http://{domain}"))
-                    .is_ok_and(|url| url.host_str() == Some(domain.as_str()))
-                || !domains.insert(domain)
+            !canonical_proxy_domain(&domain) || !domains.insert(domain)
         })
     {
         issues.push(Issue::InvalidDomains);

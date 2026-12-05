@@ -1,10 +1,14 @@
 //! Docker label discovery for a complete inventory of container observations.
 
+#[cfg(unix)]
+mod app;
 mod labels;
 mod observation;
 
+#[cfg(unix)]
+pub use app::run;
 pub use observation::ContainerObservation;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, error::Error, fmt};
 
 const MAX_CONTAINERS: usize = 256;
@@ -32,7 +36,7 @@ pub struct Target {
     pub network: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Issue {
     InvalidDomains,
