@@ -58,7 +58,7 @@ impl Fixture {
             "installationId": INSTALLATION,
             "generation": 7,
             "runtimeProfile": RUNTIME_PROFILE,
-            "versions": { "appProtocol": "1.1.0", "platformApi": "1.1.0" },
+            "versions": { "appProtocol": "1.1.0", "platformApi": "1.1.0", "uiBridge": "1.3.0" },
             "capabilities": match source {
                 BootstrapSource::Install => json!([{
                     "id": "docker.inventory.observe.v1",
