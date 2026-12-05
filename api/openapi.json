@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Docker Discovery",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "security": [
     {
@@ -11,6 +11,10 @@
   ],
   "x-rentnerproxy-ui": {
     "routes": ["overview"]
+  },
+  "x-rentnerproxy-native-ui": {
+    "formatVersion": 1,
+    "pages": [{ "kind": "platform", "route": "overview", "view": "docker-discovery" }]
   },
   "x-rentnerproxy-extensions": {
     "version": "1.0.0",
