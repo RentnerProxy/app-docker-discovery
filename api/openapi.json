@@ -181,7 +181,21 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 265,
-                "pattern": "^(?:(?:label|name):[A-Za-z0-9_.-]{1,128}|compose:[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_.-]{1,128})$"
+                "anyOf": [
+                  {
+                    "pattern": "^(?:label|name):[A-Za-z0-9_.-]{1,128}$"
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "pattern": "^compose:[A-Za-z0-9_.-]{1,128}/"
+                      },
+                      {
+                        "pattern": "^[^/]+/[A-Za-z0-9_.-]{1,128}$"
+                      }
+                    ]
+                  }
+                ]
               },
               {
                 "type": "null"
