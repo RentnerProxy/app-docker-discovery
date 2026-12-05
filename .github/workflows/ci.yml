@@ -12,21 +12,77 @@ jobs:
     rust:
         name: Rust (${{ matrix.runner }})
         runs-on: ${{ matrix.runner }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         strategy:
             fail-fast: false
             matrix:
-                runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        defaults:
-            run:
-                working-directory: core
+                include:
+                    - runner: ubuntu-24.04
+                      target: linux-amd64
+                      elf-machine: Advanced Micro Devices X86-64
+                      elf-interpreter: /lib64/ld-linux-x86-64.so.2
+                    - runner: ubuntu-24.04-arm
+                      target: linux-arm64
+                      elf-machine: AArch64
+                      elf-interpreter: /lib/ld-linux-aarch64.so.1
+        env:
+            APP_TARGET: ${{ matrix.target }}
+            APP_SOURCE_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id || github.repository_id }}
+            APP_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Check out the exact source revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  ref: ${{ env.APP_SOURCE_COMMIT }}
                   persist-credentials: false
             - name: Check formatting
+              working-directory: core
               run: cargo fmt --all -- --check
             - name: Lint
+              working-directory: core
               run: cargo clippy --locked --all-targets -- -D warnings
             - name: Test inventory behavior
+              working-directory: core
               run: cargo test --locked
+            - name: Set up pinned Bun
+              uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+              with:
+                  bun-version-file: package.json
+            - name: Build and verify the headless package
+              shell: bash
+              env:
+                  ELF_MACHINE: ${{ matrix.elf-machine }}
+                  ELF_INTERPRETER: ${{ matrix.elf-interpreter }}
+                  LC_ALL: C
+              run: |
+                  test "$(git rev-parse HEAD)" = "$APP_SOURCE_COMMIT"
+                  bun --no-env-file install --frozen-lockfile --ignore-scripts
+                  export APP_PACKAGE_DIR="$RUNNER_TEMP/package-tree"
+                  archive="$RUNNER_TEMP/docker-discovery-$APP_TARGET.tar.zst"
+                  extracted="$RUNNER_TEMP/package"
+                  mkdir "$APP_PACKAGE_DIR"
+                  CARGO_NET_OFFLINE=true bun --no-env-file run build
+                  tar --format=ustar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
+                      --mode='u=rwX,go=rX' -C "$APP_PACKAGE_DIR" -cf - . |
+                      zstd -q -T1 --check -o "$archive"
+                  mkdir "$extracted"
+                  tar --zstd -xf "$archive" -C "$extracted"
+                  bun --no-env-file .github/scripts/ci/check-package.ts "$extracted"
+                  executable="$extracted/bin/app"
+                  machine="$(readelf -h "$executable" | sed -n 's/^ *Machine: *//p')"
+                  interpreter="$(readelf -lW "$executable" | sed -n 's/^ *\[Requesting program interpreter: \(.*\)\]$/\1/p')"
+                  test "$machine" = "$ELF_MACHINE"
+                  test "$interpreter" = "$ELF_INTERPRETER"
+            - name: Run the packaged backend with a synthetic Platform socket
+              working-directory: core
+              shell: bash
+              run: |
+                  APP_DISCOVERY_EXECUTABLE="$RUNNER_TEMP/package/bin/app" cargo test --locked --test package_executable
+            - name: Upload development artifact
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: docker-discovery-${{ matrix.target }}-${{ env.APP_SOURCE_COMMIT }}-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/docker-discovery-${{ matrix.target }}.tar.zst
+                  if-no-files-found: error
+                  compression-level: 0
+                  retention-days: 7

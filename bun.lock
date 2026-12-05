@@ -1,0 +1,17 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "rentnerproxy-app-docker-discovery",
+      "dependencies": {
+        "@rentnerproxy/app-contracts": "1.9.0",
+      },
+    },
+  },
+  "packages": {
+    "@rentnerproxy/app-contracts": ["@rentnerproxy/app-contracts@1.9.0", "", { "dependencies": { "zod": "^4.6.7" } }, "sha512-i7p10G0KWSrOjZ/I0wbU8yvJ7c8FGHfjXPrd5sRuNN8wuds9gKI64S3KQtbbovlmolaMDk6bBn+YI4CUddVypg=="],
+
+    "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
+  }
+}

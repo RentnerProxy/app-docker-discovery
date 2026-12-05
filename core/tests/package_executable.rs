@@ -1,0 +1,397 @@
+#![cfg(unix)]
+
+use std::{convert::Infallible, env, path::PathBuf, process::Stdio, time::Duration};
+
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::Bytes,
+    client::conn::http1,
+    header::{AUTHORIZATION, CONTENT_TYPE},
+    server,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{
+    io::AsyncWriteExt,
+    net::{UnixListener, UnixStream},
+    process::{Child, Command},
+    time::{sleep, timeout},
+};
+
+const APP_ID: &str = "rentnerproxy.docker-discovery";
+const RUNTIME_PROFILE: &str = "rentnerproxy-linux-v1";
+const INSTALLATION: &str = "test-docker-discovery";
+const APP_AUTHORIZATION: &str = "Bearer synthetic-app-access-000000000000";
+const CORE_AUTHORIZATION: &str = "Bearer synthetic-core-access-00000000000";
+const GENERATION: &str = "7";
+const APP_PATH: &str = "/app/v1/api/read-inventory";
+const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
+const CONTEXT_PATH: &str = "/platform/v1/context";
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum BootstrapSource {
+    Install,
+    IsolatedPackage,
+}
+
+struct Fixture {
+    _directory: TempDir,
+    app_socket: PathBuf,
+    child: Child,
+    core: UnixListener,
+}
+
+impl Fixture {
+    async fn new(source: BootstrapSource) -> Self {
+        let directory = tempfile::Builder::new()
+            .prefix("discovery-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let app_socket = directory.path().join("app.sock");
+        let core_socket = directory.path().join("core.sock");
+        let core = UnixListener::bind(&core_socket).unwrap();
+        let context = json!({
+            "appId": APP_ID,
+            "installationId": INSTALLATION,
+            "generation": 7,
+            "runtimeProfile": RUNTIME_PROFILE,
+            "versions": { "appProtocol": "1.1.0", "platformApi": "1.1.0" },
+            "capabilities": match source {
+                BootstrapSource::Install => json!([{
+                    "id": "docker.inventory.observe.v1",
+                    "scope": "dockerConnections",
+                }]),
+                BootstrapSource::IsolatedPackage => json!([]),
+            },
+        });
+        let mut descriptor = context.clone();
+        let fields = descriptor.as_object_mut().unwrap();
+        fields.remove("capabilities");
+        fields.insert("formatVersion".into(), json!(1));
+        fields.insert("appSocket".into(), json!(app_socket));
+        fields.insert("coreSocket".into(), json!(core_socket));
+        fields.insert(
+            "appCredential".into(),
+            json!(APP_AUTHORIZATION.trim_start_matches("Bearer ")),
+        );
+        fields.insert(
+            "coreCredential".into(),
+            json!(CORE_AUTHORIZATION.trim_start_matches("Bearer ")),
+        );
+
+        let executable = env::var_os("APP_DISCOVERY_EXECUTABLE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_app").into());
+        let fd_variable = rentnerproxy_app_runtime::BOOTSTRAP_FD_VARIABLE;
+        let mut command = match source {
+            BootstrapSource::Install => {
+                let mut command = Command::new(executable);
+                command.env(fd_variable, "0");
+                command
+            }
+            BootstrapSource::IsolatedPackage => {
+                let mut command = Command::new("sh");
+                command
+                    .args(["-c", r#"exec 3<&0; exec "$1" serve"#, "app-fixture"])
+                    .arg(executable)
+                    .env_remove(fd_variable);
+                command
+            }
+        };
+        let mut child = command
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(&serde_json::to_vec(&descriptor).unwrap())
+            .await
+            .unwrap();
+        drop(stdin);
+        let mut fixture = Self {
+            _directory: directory,
+            app_socket,
+            child,
+            core,
+        };
+        timeout(
+            TEST_TIMEOUT,
+            fixture.core_reply(CONTEXT_PATH, StatusCode::OK, context.to_string().into()),
+        )
+        .await
+        .expect("the process must verify the startup context");
+        timeout(TEST_TIMEOUT, fixture.wait_for_app())
+            .await
+            .expect("the verified process must bind app.sock");
+        fixture
+    }
+
+    async fn wait_for_app(&mut self) {
+        while !self.app_socket.exists() {
+            assert!(
+                self.child.try_wait().unwrap().is_none(),
+                "app exited during startup"
+            );
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn read(&self, status: StatusCode, upstream: impl Into<Bytes>) -> (StatusCode, Value) {
+        let upstream = upstream.into();
+        let reply = self.core_reply(INVENTORY_PATH, status, upstream);
+        let call = self.call(
+            APP_PATH,
+            APP_AUTHORIZATION,
+            json!({ "connectionId": "platform-docker" }),
+        );
+        timeout(TEST_TIMEOUT, async {
+            let (response, ()) = tokio::join!(call, reply);
+            response
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn core_reply(&self, path: &str, status: StatusCode, body: Bytes) {
+        let (stream, _) = self.core.accept().await.unwrap();
+        let service = service_fn(|request: Request<hyper::body::Incoming>| {
+            let body = body.clone();
+            async move {
+                assert_eq!(request.method(), "GET");
+                assert_eq!(request.uri(), path);
+                assert_eq!(request.headers()["x-app-installation"], INSTALLATION);
+                assert_eq!(request.headers()["x-app-generation"], GENERATION);
+                assert_eq!(request.headers().get_all(AUTHORIZATION).iter().count(), 1);
+                assert!(request.headers()[AUTHORIZATION] == CORE_AUTHORIZATION);
+                assert!(
+                    request
+                        .into_body()
+                        .collect()
+                        .await
+                        .unwrap()
+                        .to_bytes()
+                        .is_empty()
+                );
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(status)
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Full::new(body))
+                        .unwrap(),
+                )
+            }
+        });
+        // The app closes its connection as soon as the response has been evaluated.
+        let _ = server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await;
+    }
+
+    async fn call(&self, path: &str, authorization: &str, body: Value) -> (StatusCode, Value) {
+        let (status, bytes) = self
+            .request(Method::POST, path, authorization, body.to_string().into())
+            .await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        authorization: &str,
+        body: Bytes,
+    ) -> (StatusCode, Bytes) {
+        let stream = UnixStream::connect(&self.app_socket).await.unwrap();
+        let (mut client, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        let task = tokio::spawn(connection);
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(AUTHORIZATION, authorization)
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-app-installation", INSTALLATION)
+            .header("x-app-generation", GENERATION)
+            .header("idempotency-key", "docker-inventory-test")
+            .body(Full::new(body))
+            .unwrap();
+        let response = client.send_request(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        task.abort();
+        (status, bytes)
+    }
+}
+
+fn inventory() -> Value {
+    json!({
+        "connectionId": "platform-docker",
+        "configurationRevision": 42,
+        "configured": true,
+        "enabled": true,
+        "status": "ready",
+        "stale": false,
+        "error": null,
+        "candidates": [{
+            "containerId": "a".repeat(64),
+            "sourceId": "compose:sample/web",
+            "domains": ["sample.example"],
+            "target": {
+                "scheme": "http",
+                "address": "172.20.0.10",
+                "port": 8080,
+                "network": "example-network",
+            },
+            "issues": ["domain_conflict"]
+        }]
+    })
+}
+
+#[tokio::test]
+async fn returns_the_projected_inventory_using_the_core_generation() {
+    let fixture = Fixture::new(BootstrapSource::IsolatedPackage).await;
+    for (path, field) in [("/app/v1/health", "healthy"), ("/app/v1/ready", "ready")] {
+        let (status, bytes) = timeout(
+            TEST_TIMEOUT,
+            fixture.request(Method::GET, path, APP_AUTHORIZATION, Bytes::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document[field], true);
+    }
+    let activate = fixture.request(
+        Method::POST,
+        "/app/v1/lifecycle/activate",
+        APP_AUTHORIZATION,
+        Bytes::new(),
+    );
+    assert_eq!(
+        timeout(TEST_TIMEOUT, activate).await.unwrap().0,
+        StatusCode::NO_CONTENT
+    );
+    let expected = inventory();
+    let (status, result) = fixture.read(StatusCode::OK, expected.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, expected);
+
+    let mut stale = expected;
+    stale["status"] = json!("unavailable");
+    stale["stale"] = json!(true);
+    stale["error"] = json!("endpoint_unavailable");
+    stale["candidates"][0]["sourceId"] = Value::Null;
+    stale["candidates"][0]["target"] = Value::Null;
+    let (status, result) = fixture.read(StatusCode::OK, stale.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, stale);
+    let drain = fixture.request(
+        Method::POST,
+        "/app/v1/lifecycle/drain",
+        APP_AUTHORIZATION,
+        Bytes::new(),
+    );
+    assert_eq!(
+        timeout(TEST_TIMEOUT, drain).await.unwrap().0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn denies_unauthenticated_calls_and_hides_platform_error_details() {
+    let fixture = Fixture::new(BootstrapSource::Install).await;
+    let wrong = fixture.call(
+        APP_PATH,
+        CORE_AUTHORIZATION,
+        json!({ "connectionId": "platform-docker" }),
+    );
+    let (status, problem) = timeout(TEST_TIMEOUT, wrong).await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(problem["code"], "scopeDenied");
+
+    let (status, problem) = fixture
+        .read(
+            StatusCode::FORBIDDEN,
+            r#"{"detail":"synthetic private detail"}"#,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(problem["code"], "scopeDenied");
+    assert!(!problem.to_string().contains("synthetic private detail"));
+}
+
+#[tokio::test]
+async fn rejects_another_connection_and_unknown_fields() {
+    let fixture = Fixture::new(BootstrapSource::IsolatedPackage).await;
+    for body in [
+        json!({}),
+        json!({ "connectionId": "other" }),
+        json!({ "connectionId": "platform-docker", "endpoint": "synthetic" }),
+    ] {
+        let call = fixture.call(APP_PATH, APP_AUTHORIZATION, body);
+        let (status, problem) = timeout(TEST_TIMEOUT, call).await.unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(problem["code"], "invalidRequest");
+    }
+
+    let call = fixture.call("/app/v1/api/other", APP_AUTHORIZATION, json!({}));
+    let (status, _problem) = timeout(TEST_TIMEOUT, call).await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn rejects_out_of_contract_platform_responses() {
+    let fixture = Fixture::new(BootstrapSource::IsolatedPackage).await;
+    let valid = inventory();
+    let missing_error = {
+        let mut response = valid.clone();
+        response.as_object_mut().unwrap().remove("error");
+        response.to_string()
+    };
+    let oversized_list = {
+        let mut response = valid.clone();
+        response["candidates"] = json!(vec![valid["candidates"][0].clone(); 257]);
+        response.to_string()
+    };
+    let field_errors = [
+        ("/connectionId", json!("other")),
+        ("/error", json!("synthetic private detail")),
+        ("/candidates/0/sourceId", json!("synthetic private detail")),
+        (
+            "/candidates/0/target/network",
+            json!("synthetic private detail"),
+        ),
+        ("/candidates/0/target/port", json!(0)),
+        ("/candidates/0/issues", json!(["unknown_issue"])),
+        ("/candidates/0/issues", json!(vec!["domain_conflict"; 21])),
+        ("/candidates/0/domains", json!(vec!["sample.example"; 101])),
+    ]
+    .map(|(field, value)| {
+        let mut response = valid.clone();
+        *response.pointer_mut(field).unwrap() = value;
+        response.to_string()
+    });
+    let legacy_reference = {
+        let mut response = valid.clone();
+        response["candidates"][0]["certificateId"] = json!("synthetic private detail");
+        response.to_string()
+    };
+    let duplicate = format!(r#"{{"enabled":false,{}"#, &valid.to_string()[1..]);
+    for invalid in [
+        missing_error,
+        oversized_list,
+        legacy_reference,
+        duplicate,
+        " ".repeat(1_048_577),
+    ]
+    .into_iter()
+    .chain(field_errors)
+    {
+        let (status, problem) = fixture.read(StatusCode::OK, invalid).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(problem["code"], "invalidInventoryResponse");
+        assert!(!problem.to_string().contains("synthetic private detail"));
+    }
+}

@@ -1,0 +1,258 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Docker Discovery",
+    "version": "0.1.0"
+  },
+  "security": [
+    {
+      "AppCredential": []
+    }
+  ],
+  "paths": {
+    "/app/v1/api/read-inventory": {
+      "post": {
+        "operationId": "read-inventory",
+        "summary": "Read the installed platform's cached Docker inventory.",
+        "x-rentnerproxy-access": {
+          "permissionKey": "inventory-view",
+          "resource": {
+            "capability": {
+              "id": "docker.inventory.observe.v1",
+              "scope": "dockerConnections"
+            },
+            "resourceIdField": "connectionId"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The cached inventory and observation status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Inventory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request must select the platform-docker connection."
+          },
+          "403": {
+            "description": "Access to this installation or Docker connection was denied."
+          },
+          "502": {
+            "description": "The platform returned an invalid inventory."
+          },
+          "503": {
+            "description": "The platform inventory could not be read."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "AppCredential": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Platform-issued credential scoped to the app installation and generation."
+      }
+    },
+    "schemas": {
+      "ConnectionId": {
+        "type": "string",
+        "const": "platform-docker"
+      },
+      "InventoryRequest": {
+        "type": "object",
+        "required": ["connectionId"],
+        "properties": {
+          "connectionId": {
+            "$ref": "#/components/schemas/ConnectionId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Inventory": {
+        "type": "object",
+        "required": [
+          "connectionId",
+          "configurationRevision",
+          "configured",
+          "enabled",
+          "status",
+          "stale",
+          "error",
+          "candidates"
+        ],
+        "properties": {
+          "connectionId": {
+            "$ref": "#/components/schemas/ConnectionId"
+          },
+          "configurationRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["disabled", "paused", "connecting", "ready", "unavailable"]
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InventoryError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "InventoryError": {
+        "type": "string",
+        "enum": [
+          "invalid_input",
+          "conflict",
+          "store_unavailable",
+          "endpoint_unavailable",
+          "invalid_response",
+          "inventory_too_large",
+          "stopping",
+          "controller_unavailable"
+        ]
+      },
+      "Candidate": {
+        "type": "object",
+        "required": ["containerId", "sourceId", "domains", "target", "issues"],
+        "properties": {
+          "containerId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "sourceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 265,
+                "pattern": "^(?:(?:label|name):[A-Za-z0-9_.-]{1,128}|compose:[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_.-]{1,128})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "domains": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+            }
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Target"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/CandidateIssue"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "Target": {
+        "type": "object",
+        "required": ["scheme", "address", "port", "network"],
+        "properties": {
+          "scheme": {
+            "type": "string",
+            "enum": ["http", "https"]
+          },
+          "address": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 45
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "network": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CandidateIssue": {
+        "type": "string",
+        "enum": [
+          "invalid_domains",
+          "unsupported_label",
+          "missing_port",
+          "ambiguous_port",
+          "invalid_port",
+          "invalid_protocol",
+          "missing_network",
+          "ambiguous_network",
+          "invalid_network",
+          "unsupported_network_mode",
+          "missing_address",
+          "invalid_certificate_reference",
+          "invalid_access_policy_reference",
+          "container_not_running",
+          "domain_conflict",
+          "unsupported_orchestrator",
+          "invalid_source",
+          "source_conflict",
+          "invalid_upstream_tls_name"
+        ]
+      }
+    }
+  }
+}

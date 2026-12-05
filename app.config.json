@@ -1,0 +1,29 @@
+{
+  "formatVersion": 1,
+  "id": "rentnerproxy.docker-discovery",
+  "version": "0.1.0",
+  "display": {
+    "name": "Docker Discovery",
+    "summary": "View the Docker inventory observed by this RentnerProxy installation.",
+    "license": "MIT"
+  },
+  "requires": {
+    "runtimeProfile": "rentnerproxy-linux-v1",
+    "platformApi": ">=1.1.0 <2.0.0",
+    "appProtocol": ">=1.0.0 <2.0.0",
+    "engineCapabilities": []
+  },
+  "entrypoint": "bin/app",
+  "api": "api/openapi.json",
+  "providers": [],
+  "capabilities": [
+    { "id": "docker.inventory.observe.v1", "scope": "dockerConnections" }
+  ],
+  "permissions": ["inventory-view"],
+  "resources": {
+    "startupTimeoutMs": 10000,
+    "drainTimeoutMs": 2000,
+    "memoryMiB": 32,
+    "processLimit": 16
+  }
+}
