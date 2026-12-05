@@ -1,0 +1,32 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+
+jobs:
+    rust:
+        name: Rust (${{ matrix.runner }})
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 10
+        strategy:
+            fail-fast: false
+            matrix:
+                runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        defaults:
+            run:
+                working-directory: core
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Check formatting
+              run: cargo fmt --all -- --check
+            - name: Lint
+              run: cargo clippy --locked --all-targets -- -D warnings
+            - name: Test inventory behavior
+              run: cargo test --locked
