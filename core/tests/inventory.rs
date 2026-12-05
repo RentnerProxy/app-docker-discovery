@@ -102,7 +102,9 @@ fn compose_identity_survives_recreation_and_conflicts_are_deterministic() {
 
     let ordered = discover([recreated.clone(), original.clone()]).unwrap();
     assert_eq!(ordered, discover([original, recreated]).unwrap());
+    assert_eq!(ordered.len(), 2);
     assert_eq!(ordered[0].container_id, format!("{:064x}", 1));
+    assert_eq!(ordered[1].container_id, format!("{:064x}", 2));
     for entry in &ordered {
         assert_eq!(entry.source_id.as_deref(), Some("compose:team/docs"));
         assert_eq!(entry.issues, [Issue::SourceConflict, Issue::DomainConflict]);
