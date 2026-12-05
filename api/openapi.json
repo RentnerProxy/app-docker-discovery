@@ -9,6 +9,22 @@
       "AppCredential": []
     }
   ],
+  "x-rentnerproxy-ui": {
+    "routes": ["overview"]
+  },
+  "x-rentnerproxy-extensions": {
+    "version": "1.0.0",
+    "extensions": [
+      {
+        "target": "app.page",
+        "id": "docker-discovery",
+        "title": { "en": "Docker Discovery", "de": "Docker Discovery" },
+        "permission": "inventory-view",
+        "entry": "overview",
+        "navigation": { "group": "apps", "icon": "container" }
+      }
+    ]
+  },
   "paths": {
     "/app/v1/api/read-inventory": {
       "post": {

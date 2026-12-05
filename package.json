@@ -4,9 +4,23 @@
     "type": "module",
     "packageManager": "bun@1.4.4",
     "scripts": {
-        "build": "bun --no-env-file scripts/build.ts"
+        "build": "bun --no-env-file scripts/build.ts",
+        "typecheck": "bun --no-env-file --check --tsconfig-override tsconfig.json",
+        "lint": "oxlint web scripts .github/scripts",
+        "test:ui": "bun --no-env-file test web/src/tests"
     },
     "dependencies": {
-        "@rentnerproxy/app-contracts": "1.9.0"
+        "@rentnerproxy/app-contracts": "1.9.0",
+        "@rentnerproxy/app-ui": "1.9.0",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "zod": "4.6.7"
+    },
+    "devDependencies": {
+        "@happy-dom/global-registrator": "21.0.4",
+        "@types/bun": "1.4.5",
+        "@types/react": "19.3.3",
+        "@types/react-dom": "19.3.0",
+        "oxlint": "1.96.0"
     }
 }

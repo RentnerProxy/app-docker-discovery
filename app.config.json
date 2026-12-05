@@ -11,10 +11,12 @@
     "runtimeProfile": "rentnerproxy-linux-v1",
     "platformApi": ">=1.1.0 <2.0.0",
     "appProtocol": ">=1.0.0 <2.0.0",
+    "uiBridge": ">=1.3.0 <2.0.0",
     "engineCapabilities": []
   },
   "entrypoint": "bin/app",
   "api": "api/openapi.json",
+  "ui": { "entrypoint": "ui/index.html", "slots": ["navigation"] },
   "providers": [],
   "capabilities": [
     { "id": "docker.inventory.observe.v1", "scope": "dockerConnections" }

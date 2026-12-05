@@ -48,7 +48,14 @@ jobs:
               uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version-file: package.json
-            - name: Build and verify the headless package
+            - name: Install pinned UI dependencies
+              run: bun --no-env-file install --frozen-lockfile --ignore-scripts
+            - name: Check and test the native UI
+              run: |
+                  bun --no-env-file run typecheck
+                  bun --no-env-file run lint
+                  bun --no-env-file run test:ui
+            - name: Build and verify the app package
               shell: bash
               env:
                   ELF_MACHINE: ${{ matrix.elf-machine }}
@@ -56,7 +63,6 @@ jobs:
                   LC_ALL: C
               run: |
                   test "$(git rev-parse HEAD)" = "$APP_SOURCE_COMMIT"
-                  bun --no-env-file install --frozen-lockfile --ignore-scripts
                   export APP_PACKAGE_DIR="$RUNNER_TEMP/package-tree"
                   archive="$RUNNER_TEMP/docker-discovery-$APP_TARGET.tar.zst"
                   extracted="$RUNNER_TEMP/package"

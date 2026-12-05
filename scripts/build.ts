@@ -2,6 +2,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, readdir } from 'node:fs/promis
 import { isAbsolute, join, resolve } from 'node:path'
 import { validateAppUi } from '@rentnerproxy/app-contracts'
 import app from '../app.config.json'
+import { buildUi } from './build-ui'
 
 const root = resolve(import.meta.dir, '..')
 const core = join(root, 'core')
@@ -81,6 +82,7 @@ await copyFile(backend, join(directory, manifest.entrypoint))
 await chmod(join(directory, manifest.entrypoint), 0o755)
 await mkdir(join(directory, 'api'))
 await Bun.write(join(directory, manifest.api), openApi)
+await buildUi(join(directory, 'ui'))
 const license = join(directory, 'LICENSE')
 await copyFile(join(root, 'LICENSE'), license)
 await chmod(license, 0o644)

@@ -95,7 +95,7 @@ fn read_bootstrap() -> Result<(Bootstrap, InventoryClient), BoxError> {
 }
 
 fn parse_bootstrap(bytes: &[u8]) -> Result<(Bootstrap, InventoryClient), BoxError> {
-    let identity = AppIdentity::new(APP_ID, RUNTIME_PROFILE, UiBridge::Undeclared);
+    let identity = AppIdentity::new(APP_ID, RUNTIME_PROFILE, UiBridge::Declared);
     let bootstrap = Bootstrap::parse(bytes, &identity)?;
     // The SDK keeps the credential private and its HTTP registry lacks the inventory operation.
     // Extract only the outbound credential from the same bytes after SDK validation.

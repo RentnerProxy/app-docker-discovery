@@ -13,10 +13,12 @@ const files = [
     ['app.json', 0o644],
     [app.api, 0o644],
     [app.entrypoint, 0o755],
+    [app.ui.entrypoint, 0o644],
+    ['ui/app.js', 0o644],
 ] as const
 deepStrictEqual(
     (await readdir(directory, { recursive: true })).sort(),
-    ['api', 'bin', ...files.map(([path]) => path)].sort(),
+    ['api', 'bin', 'ui', ...files.map(([path]) => path)].sort(),
 )
 for (const [path, mode] of files) {
     const file = await lstat(join(directory, path))
