@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "id": "rentnerproxy.docker-discovery",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "display": {
     "name": "Docker Discovery",
     "summary": "View the Docker inventory observed by this RentnerProxy installation.",
