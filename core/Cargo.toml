@@ -15,6 +15,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 url = "2.5.8"
 
+[dev-dependencies]
+jsonschema = { version = "0.64.1", default-features = false }
+
 [target.'cfg(unix)'.dependencies]
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
