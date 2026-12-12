@@ -21,6 +21,10 @@ const MAX_LABEL_BYTES: usize = 25_400;
 pub(super) const MAX_DOMAINS: usize = 100;
 
 pub(super) fn container_id(value: &str) -> bool {
+    hex_digest(value)
+}
+
+pub(super) fn hex_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(lower_hex)
 }
 
@@ -28,7 +32,7 @@ fn lower_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
 }
 
-fn canonical_uuid_v7(value: &str) -> bool {
+pub(super) fn canonical_uuid_v7(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
         && bytes[14] == b'7'

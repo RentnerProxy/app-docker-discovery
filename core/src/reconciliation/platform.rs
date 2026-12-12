@@ -1,20 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Conflict, ConnectionRevision, EndpointKey, MAX_BINDINGS, PreviewError};
+use super::{
+    Conflict, ConnectionRevision, EndpointKey, MAX_BINDINGS, PreviewError, SourceBinding,
+    bindings::{MatchedBinding, match_bindings},
+};
 use crate::{Candidate, labels};
 
 const MAX_HOSTS: usize = 1_024;
-const MAX_DOMAIN_RECORDS: usize = 16_384;
+// Includes domains reserved by redirects. Never truncate this view for matching.
+const MAX_DOMAIN_RECORDS: usize = 50_000;
 // Docker can describe more names than the platform permits on a single proxy host.
 const MAX_PROXY_HOST_DOMAINS: usize = 50;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceBinding {
-    pub endpoint: EndpointKey,
-    pub source_id: String,
-    pub host_id: String,
-    pub detached: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostOwner {
@@ -57,6 +53,8 @@ pub struct PlatformSnapshot {
     /// True only when the bindings, hosts and reserved domains cover the entire platform view.
     pub complete: bool,
     pub bindings: Vec<SourceBinding>,
+    /// Last attempted source key in the current pass. A fresh worker starts with None.
+    pub after_key: Option<String>,
     pub hosts: Vec<HostSnapshot>,
     /// Domains occupied by resources that cannot be matched to a proxy host, such as redirects.
     pub reserved_domains: Vec<String>,
@@ -67,12 +65,15 @@ pub(super) struct PlatformIndex<'a> {
     hosts: BTreeMap<&'a str, &'a HostSnapshot>,
     owners: BTreeMap<&'a str, &'a str>,
     domains: BTreeMap<&'a str, Option<&'a str>>,
-    pub(super) bindings: BTreeMap<&'a str, &'a SourceBinding>,
+    pub(super) bindings: BTreeMap<&'a str, MatchedBinding<'a>>,
     references: BTreeMap<&'a str, &'a ApprovedReferences>,
 }
 
 impl<'a> PlatformIndex<'a> {
-    pub(super) fn new(snapshot: &'a PlatformSnapshot) -> Result<Self, PreviewError> {
+    pub(super) fn new(
+        snapshot: &'a PlatformSnapshot,
+        candidates: &[Candidate],
+    ) -> Result<Self, PreviewError> {
         if snapshot.hosts.len() > MAX_HOSTS
             || snapshot.bindings.len() > MAX_BINDINGS
             || snapshot.approved_references.len() > crate::MAX_CONTAINERS
@@ -95,7 +96,7 @@ impl<'a> PlatformIndex<'a> {
             hosts: BTreeMap::new(),
             owners: BTreeMap::new(),
             domains: BTreeMap::new(),
-            bindings: BTreeMap::new(),
+            bindings: match_bindings(snapshot.connection.endpoint, &snapshot.bindings, candidates)?,
             references: BTreeMap::new(),
         };
         let invalid = PreviewError::InvalidPlatformSnapshot;
@@ -131,18 +132,6 @@ impl<'a> PlatformIndex<'a> {
         }
         for domain in &snapshot.reserved_domains {
             index.insert_domain(domain, None)?;
-        }
-        let mut bound_hosts = BTreeSet::new();
-        for binding in &snapshot.bindings {
-            if !labels::source_id(&binding.source_id) || !bounded(&binding.host_id, 64) {
-                return Err(invalid);
-            }
-            if binding.endpoint == snapshot.connection.endpoint
-                && (index.bindings.insert(&binding.source_id, binding).is_some()
-                    || (!binding.detached && !bound_hosts.insert(binding.host_id.as_str())))
-            {
-                return Err(invalid);
-            }
         }
         for references in &snapshot.approved_references {
             if !labels::container_id(&references.container_id)
