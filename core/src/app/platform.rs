@@ -1,6 +1,6 @@
 use std::{borrow::Cow, io, path::PathBuf, time::Duration};
 
-use http_body_util::{BodyExt, Empty, Limited};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, StatusCode,
     body::Bytes,
@@ -9,21 +9,32 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use rentnerproxy_app_runtime::{AppProblem, Bootstrap, BoxError};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{net::UnixStream, task::JoinHandle, time::timeout};
 
 use super::inventory::Inventory;
 
 const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
+const PLAN_PATH: &str = "/platform/v1/docker-discovery/plan";
+const APPLY_PATH: &str = "/platform/v1/docker-discovery/apply";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
-const DEADLINE: Duration = Duration::from_secs(3);
+const READ_DEADLINE: Duration = Duration::from_secs(3);
+const APPLY_DEADLINE: Duration = Duration::from_secs(8);
 
+#[derive(Clone)]
 pub(super) struct InventoryClient {
     socket: PathBuf,
     authorization: HeaderValue,
     installation: HeaderValue,
     generation: HeaderValue,
+}
+
+#[derive(Debug)]
+pub(super) enum BrokerError {
+    StaleGeneration,
+    Denied,
+    Unavailable,
+    InvalidResponse,
 }
 
 impl InventoryClient {
@@ -53,46 +64,88 @@ impl InventoryClient {
         })
     }
 
-    pub(super) async fn read_inventory(&self) -> Result<Value, AppProblem> {
-        timeout(DEADLINE, self.exchange())
+    pub(super) async fn inventory(&self) -> Result<Inventory, AppProblem> {
+        let bytes = self
+            .read(INVENTORY_PATH)
             .await
-            .map_err(|_| unavailable())?
+            .map_err(|error| match error {
+                BrokerError::Denied | BrokerError::StaleGeneration => {
+                    AppProblem::new(403, "scopeDenied", "Docker inventory access denied")
+                }
+                BrokerError::Unavailable => {
+                    AppProblem::unavailable("Docker inventory is unavailable")
+                }
+                BrokerError::InvalidResponse => invalid_response(),
+            })?;
+        Inventory::parse(&bytes).ok_or_else(invalid_response)
     }
 
-    async fn exchange(&self) -> Result<Value, AppProblem> {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(INVENTORY_PATH)
+    pub(super) async fn plan<T: DeserializeOwned>(&self) -> Result<T, BrokerError> {
+        let bytes = self.read(PLAN_PATH).await?;
+        serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
+    }
+
+    pub(super) async fn apply<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, BrokerError> {
+        let body = serde_json::to_vec(request).map_err(|_| BrokerError::InvalidResponse)?;
+        // An apply may already have succeeded on a timeout or transport failure. Send once.
+        let bytes = timeout(
+            APPLY_DEADLINE,
+            self.exchange(Method::POST, APPLY_PATH, Some(body)),
+        )
+        .await
+        .map_err(|_| BrokerError::Unavailable)??;
+        serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
+    }
+
+    async fn read(&self, path: &str) -> Result<Bytes, BrokerError> {
+        timeout(READ_DEADLINE, self.exchange(Method::GET, path, None))
+            .await
+            .map_err(|_| BrokerError::Unavailable)?
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Bytes, BrokerError> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
             .header(HOST, "localhost")
             .header(ACCEPT, "application/json")
             .header(AUTHORIZATION, self.authorization.clone())
             .header("x-app-installation", self.installation.clone())
-            .header("x-app-generation", self.generation.clone())
-            .body(Empty::<Bytes>::new())
-            .map_err(|_| AppProblem::internal())?;
+            .header("x-app-generation", self.generation.clone());
+        if body.is_some() {
+            request = request.header(CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
+            .map_err(|_| BrokerError::InvalidResponse)?;
         let stream = UnixStream::connect(&self.socket)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| BrokerError::Unavailable)?;
         let (mut client, connection) = http1::handshake(TokioIo::new(stream))
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| BrokerError::Unavailable)?;
         let _connection = Connection(tokio::spawn(async move {
             let _ = connection.await;
         }));
         let response = client
             .send_request(request)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| BrokerError::Unavailable)?;
         match response.status() {
             StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(AppProblem::new(
-                    403,
-                    "scopeDenied",
-                    "Docker inventory access denied",
-                ));
+            StatusCode::UNAUTHORIZED | StatusCode::PRECONDITION_FAILED => {
+                return Err(BrokerError::StaleGeneration);
             }
-            _ => return Err(unavailable()),
+            StatusCode::FORBIDDEN => return Err(BrokerError::Denied),
+            _ => return Err(BrokerError::Unavailable),
         }
 
         let mut types = response.headers().get_all(CONTENT_TYPE).iter();
@@ -105,15 +158,13 @@ impl InventoryClient {
             })
         });
         if !json || types.next().is_some() {
-            return Err(invalid_response());
+            return Err(BrokerError::InvalidResponse);
         }
-        let bytes = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+        Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
-            .map_err(|_| invalid_response())?
-            .to_bytes();
-        let inventory = Inventory::parse(&bytes).ok_or_else(invalid_response)?;
-        serde_json::to_value(inventory).map_err(|_| AppProblem::internal())
+            .map(|body| body.to_bytes())
+            .map_err(|_| BrokerError::InvalidResponse)
     }
 }
 
@@ -124,10 +175,6 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.0.abort();
     }
-}
-
-fn unavailable() -> AppProblem {
-    AppProblem::unavailable("Docker inventory is unavailable")
 }
 
 fn invalid_response() -> AppProblem {

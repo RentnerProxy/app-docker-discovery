@@ -1,8 +1,8 @@
 //! Join a projected v1 owner registry to the observed connection without its endpoint URL.
 
 use super::{Conflict, Decision, PreviewError, PreviewRow};
-use crate::{Candidate, labels};
-use serde::Deserialize;
+use crate::labels;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -15,7 +15,7 @@ pub enum EndpointKey {
     Unix([u8; 32]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BindingState {
     Managed,
@@ -25,7 +25,7 @@ pub enum BindingState {
 
 /// Only the identity and state fields of a saved owner belong in the planner.
 /// Host ownership and revisions must be confirmed independently by the platform.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceBinding {
     pub key: String,
@@ -35,12 +35,12 @@ pub struct SourceBinding {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct MatchedBinding<'a> {
+pub(crate) struct MatchedBinding<'a> {
     pub owner: &'a SourceBinding,
     pub legacy_socket: bool,
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     let mut result = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(&mut result, "{byte:02x}").expect("writing to a String cannot fail");
@@ -48,7 +48,7 @@ fn hex_digest(bytes: &[u8]) -> String {
     result
 }
 
-fn registry_key(endpoint: &str, source: &str) -> Result<String, PreviewError> {
+pub(crate) fn registry_key(endpoint: &str, source: &str) -> Result<String, PreviewError> {
     let bytes = serde_json::to_vec(&(endpoint, source))
         .map_err(|_| PreviewError::InvalidPlatformSnapshot)?;
     Ok(hex_digest(&Sha256::digest(bytes)))
@@ -94,11 +94,14 @@ pub(super) fn apply_registry_limit(
 /// Unrecognized historical keys still consume registry slots but cannot confer ownership.
 /// Old Unix origins all serialized as the literal string "null". Keep their reservations
 /// visible on Unix connections and require the platform to confirm a new binding.
-pub(super) fn match_bindings<'a>(
+pub(crate) fn match_bindings<'a, 'source>(
     endpoint: EndpointKey,
     owners: &'a [SourceBinding],
-    candidates: &[Candidate],
-) -> Result<BTreeMap<&'a str, MatchedBinding<'a>>, PreviewError> {
+    observed_sources: impl IntoIterator<Item = &'source str>,
+) -> Result<BTreeMap<&'a str, MatchedBinding<'a>>, PreviewError>
+where
+    'a: 'source,
+{
     let (EndpointKey::Origin(bytes) | EndpointKey::Unix(bytes)) = endpoint;
     let current = hex_digest(&bytes);
     let old_unix = hex_digest(&Sha256::digest(br#""null""#));
@@ -106,29 +109,12 @@ pub(super) fn match_bindings<'a>(
     if current == old_unix {
         return Err(invalid);
     }
-    let mut keys = BTreeMap::new();
-    let mut hosts = BTreeSet::new();
-    for owner in owners {
-        if !labels::source_id(&owner.source_id)
-            || !labels::canonical_uuid_v7(&owner.host_id)
-            || !labels::hex_digest(&owner.key)
-            || keys.insert(owner.key.as_str(), owner).is_some()
-            || (owner.state != BindingState::Detached && !hosts.insert(&owner.host_id))
-        {
-            return Err(invalid);
-        }
-    }
-
-    // Look up observed sources too. A saved key with a mismatched source must never
-    // look like a free slot when its real source reappears.
+    let keys = index_owners(owners)?;
+    // Include observed sources so a malformed saved binding never looks like a free slot.
     let sources: BTreeSet<_> = owners
         .iter()
         .map(|owner| owner.source_id.as_str())
-        .chain(
-            candidates
-                .iter()
-                .filter_map(|candidate| candidate.source_id.as_deref()),
-        )
+        .chain(observed_sources)
         .collect();
     let mut bindings = BTreeMap::new();
     for source in sources {
@@ -153,4 +139,24 @@ pub(super) fn match_bindings<'a>(
         );
     }
     Ok(bindings)
+}
+
+pub(crate) fn index_owners(
+    owners: &[SourceBinding],
+) -> Result<BTreeMap<&str, &SourceBinding>, PreviewError> {
+    let invalid = PreviewError::InvalidPlatformSnapshot;
+    let mut keys = BTreeMap::new();
+    let mut hosts = BTreeSet::new();
+    for owner in owners {
+        if !labels::source_id(&owner.source_id)
+            || !labels::canonical_uuid_v7(&owner.host_id)
+            || !labels::hex_digest(&owner.key)
+            || keys.insert(owner.key.as_str(), owner).is_some()
+            || (owner.state != BindingState::Detached && !hosts.insert(&owner.host_id))
+        {
+            return Err(invalid);
+        }
+    }
+
+    Ok(keys)
 }

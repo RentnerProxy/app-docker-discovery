@@ -96,7 +96,13 @@ impl<'a> PlatformIndex<'a> {
             hosts: BTreeMap::new(),
             owners: BTreeMap::new(),
             domains: BTreeMap::new(),
-            bindings: match_bindings(snapshot.connection.endpoint, &snapshot.bindings, candidates)?,
+            bindings: match_bindings(
+                snapshot.connection.endpoint,
+                &snapshot.bindings,
+                candidates
+                    .iter()
+                    .filter_map(|candidate| candidate.source_id.as_deref()),
+            )?,
             references: BTreeMap::new(),
         };
         let invalid = PreviewError::InvalidPlatformSnapshot;

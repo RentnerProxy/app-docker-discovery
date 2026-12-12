@@ -20,6 +20,7 @@ url = "2.5.8"
 jsonschema = { version = "0.64.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+humantime = "2"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
