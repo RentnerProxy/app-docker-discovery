@@ -1,3 +1,5 @@
+mod control;
+mod handoff;
 mod inventory;
 mod platform;
 
@@ -56,22 +58,43 @@ impl App for DiscoveryApp {
 pub async fn run() -> Result<(), BoxError> {
     let (bootstrap, platform) = read_bootstrap()?;
     let client = PlatformClient::from_bootstrap(&bootstrap)?;
-    client
+    let context = client
         .verify_context(&bootstrap, &[Capability::new(CAPABILITY, SCOPE)])
         .await?;
+    let inventory_granted = context["capabilities"]
+        .as_array()
+        .is_some_and(|grants| !grants.is_empty());
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    AppServer::bind(&bootstrap, Readiness::new(), DiscoveryApp { platform })?
-        .body_limit(MAX_REQUEST_BYTES)
+    let server = AppServer::bind(
+        &bootstrap,
+        Readiness::new(),
+        DiscoveryApp {
+            platform: platform.clone(),
+        },
+    )?
+    .body_limit(MAX_REQUEST_BYTES);
+    // The manager activates the generation only after readiness. The handoff read
+    // retries a preparing lease, and admits no control work before a committed receipt.
+    let worker = inventory_granted.then(|| tokio::spawn(control::run(client, platform)));
+    let stop = worker.as_ref().map(tokio::task::JoinHandle::abort_handle);
+    let result = server
         .serve(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = interrupt.recv() => {}
             }
+            if let Some(worker) = stop {
+                worker.abort();
+            }
         })
-        .await?;
-    Ok(())
+        .await;
+    if let Some(worker) = worker {
+        worker.abort();
+        let _ = worker.await;
+    }
+    Ok(result?)
 }
 
 fn read_bootstrap() -> Result<(Bootstrap, InventoryClient), BoxError> {

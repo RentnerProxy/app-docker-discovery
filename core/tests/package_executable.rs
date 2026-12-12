@@ -29,11 +29,13 @@ const CORE_AUTHORIZATION: &str = "Bearer synthetic-core-access-00000000000";
 const GENERATION: &str = "7";
 const APP_PATH: &str = "/app/v1/api/read-inventory";
 const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
+const HANDOFF_PATH: &str = "/platform/v1/legacy-handoffs/docker-discovery";
 const CONTEXT_PATH: &str = "/platform/v1/context";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum BootstrapSource {
     Install,
+    Provider,
     IsolatedPackage,
 }
 
@@ -60,7 +62,7 @@ impl Fixture {
             "runtimeProfile": RUNTIME_PROFILE,
             "versions": { "appProtocol": "1.1.0", "platformApi": "1.1.0", "uiBridge": "1.3.0" },
             "capabilities": match source {
-                BootstrapSource::Install => json!([{
+                BootstrapSource::Install | BootstrapSource::Provider => json!([{
                     "id": "docker.inventory.observe.v1",
                     "scope": "dockerConnections",
                 }]),
@@ -86,7 +88,7 @@ impl Fixture {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_app").into());
         let fd_variable = rentnerproxy_app_runtime::BOOTSTRAP_FD_VARIABLE;
         let mut command = match source {
-            BootstrapSource::Install => {
+            BootstrapSource::Install | BootstrapSource::Provider => {
                 let mut command = Command::new(executable);
                 command.env(fd_variable, "0");
                 command
@@ -126,6 +128,20 @@ impl Fixture {
         timeout(TEST_TIMEOUT, fixture.wait_for_app())
             .await
             .expect("the verified process must bind app.sock");
+        if matches!(source, BootstrapSource::Install) {
+            let waiting = json!({
+                "domain": "docker-discovery",
+                "state": "platform",
+                "offered": false,
+                "refused": null,
+            });
+            timeout(
+                TEST_TIMEOUT,
+                fixture.core_reply(HANDOFF_PATH, StatusCode::OK, waiting.to_string().into()),
+            )
+            .await
+            .expect("the installed process must wait for an offered handoff after binding");
+        }
         fixture
     }
 
@@ -156,28 +172,46 @@ impl Fixture {
     }
 
     async fn core_reply(&self, path: &str, status: StatusCode, body: Bytes) {
+        self.exchange(Method::GET, path, None, status, body).await;
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        expected: Option<Value>,
+        status: StatusCode,
+        body: Bytes,
+    ) {
         let (stream, _) = self.core.accept().await.unwrap();
         let service = service_fn(|request: Request<hyper::body::Incoming>| {
             let body = body.clone();
+            let expected = expected.as_ref();
+            let method = &method;
             async move {
-                assert_eq!(request.method(), "GET");
+                assert_eq!(request.method(), method);
                 assert_eq!(request.uri(), path);
                 assert_eq!(request.headers()["x-app-installation"], INSTALLATION);
                 assert_eq!(request.headers()["x-app-generation"], GENERATION);
                 assert_eq!(request.headers().get_all(AUTHORIZATION).iter().count(), 1);
                 assert!(request.headers()[AUTHORIZATION] == CORE_AUTHORIZATION);
-                assert!(
-                    request
-                        .into_body()
-                        .collect()
-                        .await
-                        .unwrap()
-                        .to_bytes()
-                        .is_empty()
-                );
+                let keyed = path.ends_with("/begin")
+                    || path.ends_with("/commit")
+                    || path.ends_with("/abort");
+                assert_eq!(request.headers().contains_key("idempotency-key"), keyed);
+                let payload = request.into_body().collect().await.unwrap().to_bytes();
+                if let Some(expected) = expected {
+                    assert_eq!(
+                        &serde_json::from_slice::<Value>(&payload).unwrap(),
+                        expected
+                    );
+                } else {
+                    assert!(payload.is_empty());
+                }
                 Ok::<_, Infallible>(
                     Response::builder()
                         .status(status)
+                        .header("connection", "close")
                         .header(CONTENT_TYPE, "application/json")
                         .body(Full::new(body))
                         .unwrap(),
@@ -188,6 +222,26 @@ impl Fixture {
         let _ = server::conn::http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .await;
+    }
+
+    async fn control(&self, path: &str, request: Option<Value>, reply: Value) {
+        let method = if request.is_some() || path.ends_with("/begin") {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        timeout(
+            TEST_TIMEOUT,
+            self.exchange(
+                method,
+                path,
+                request,
+                StatusCode::OK,
+                reply.to_string().into(),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("No worker call to {path}"));
     }
 
     async fn call(&self, path: &str, authorization: &str, body: Value) -> (StatusCode, Value) {
@@ -223,6 +277,97 @@ impl Fixture {
         task.abort();
         (status, bytes)
     }
+}
+
+const DIGEST: &str = "04d144de258e1b3d1017bc37e26817fdfa5989788b000ec32b4b2dccf20f7515";
+const KEY: &str = "f80a467ecfc70e3a8c9534ea1512ad8d6f35b927936e9607efc8d26933ed3cf8";
+const HOST_ID: &str = "0193c005-0000-7000-8000-000000000021";
+
+fn receipt() -> Value {
+    json!({"domain":"docker-discovery","state":"committed","digest":DIGEST,"offered":true,"refused":null})
+}
+
+fn owner() -> Value {
+    json!({"key":KEY,"sourceId":"compose:demo/web","hostId":HOST_ID,"state":"orphaned"})
+}
+
+async fn expect_selected_update(fixture: &Fixture) {
+    let token = "d".repeat(64);
+    fixture
+        .control(
+            "/platform/v1/docker-discovery/plan",
+            None,
+            json!({
+                "state":"active","digest":DIGEST,"connectionId":"platform-docker",
+                "connectorRevision":1,"endpointHash":"b".repeat(64),"endpointKind":"origin",
+                "revision":44,"previewToken":token,"bindings":[owner()],"pending":false,
+                "candidates":[{"key":KEY,"sourceId":"compose:demo/web","hostId":HOST_ID}]
+            }),
+        )
+        .await;
+    fixture
+        .control(
+            "/platform/v1/docker-discovery/apply",
+            Some(json!({"keys":[KEY],"revision":44,"previewToken":token})),
+            json!({"attempted":1,"pending":false}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn verifies_both_parts_and_resumes_a_committed_connection_on_restart() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture
+        .control(
+            HANDOFF_PATH,
+            None,
+            json!({"domain":"docker-discovery","state":"platform","offered":true,"refused":null}),
+        )
+        .await;
+    fixture.control(&format!("{HANDOFF_PATH}/begin"),None,json!({
+        "domain":"docker-discovery","state":"exported","digest":DIGEST,"partCount":2,"offered":true,"refused":null
+    })).await;
+    let header = json!({"version":1,"connectionId":"platform-docker","connectorRevision":1,
+        "endpointHash":"b".repeat(64),"enabled":true,"revision":42,"ownerCount":1});
+    for (sequence, part) in [header, json!([owner()])].into_iter().enumerate() {
+        fixture
+            .control(
+                &format!("{HANDOFF_PATH}/parts"),
+                Some(json!({"digest":DIGEST,"sequence":sequence})),
+                json!({"sequence":sequence,"part":part}),
+            )
+            .await;
+    }
+    fixture
+        .control(
+            &format!("{HANDOFF_PATH}/commit"),
+            Some(json!({"digest":DIGEST})),
+            receipt(),
+        )
+        .await;
+    expect_selected_update(&fixture).await;
+    drop(fixture);
+    let restarted = Fixture::new(BootstrapSource::Provider).await;
+    restarted.control(HANDOFF_PATH, None, receipt()).await;
+    expect_selected_update(&restarted).await;
+}
+
+#[tokio::test]
+async fn resumes_an_open_export_and_refuses_a_corrupt_digest_before_applying() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH,None,json!({
+        "domain":"docker-discovery","state":"exported","digest":DIGEST,"partCount":1,"offered":true,"refused":null
+    })).await;
+    fixture.control(&format!("{HANDOFF_PATH}/parts"),Some(json!({"digest":DIGEST,"sequence":0})),
+        json!({"sequence":0,"part":{"version":1,"connectionId":"platform-docker","connectorRevision":null,
+            "endpointHash":null,"enabled":false,"revision":0,"ownerCount":0}})).await;
+    fixture
+        .control(
+            &format!("{HANDOFF_PATH}/abort"),
+            Some(json!({"digest":DIGEST,"reason":"invalidExport"})),
+            json!({"domain":"docker-discovery","state":"platform","offered":true,"refused":null}),
+        )
+        .await;
 }
 
 fn inventory() -> Value {

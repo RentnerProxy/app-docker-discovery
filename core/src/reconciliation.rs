@@ -1,6 +1,6 @@
 //! Read-only planning against one connection and a complete platform host view.
 
-mod bindings;
+pub(crate) mod bindings;
 mod platform;
 
 use crate::{Candidate, ContainerObservation, InventoryError, Issue, discover_candidates};
@@ -10,7 +10,7 @@ pub use bindings::{BindingState, EndpointKey, SourceBinding};
 use platform::PlatformIndex;
 pub use platform::{ApprovedReferences, HostOwner, HostSnapshot, PlatformSnapshot};
 
-const MAX_BINDINGS: usize = 1_024;
+pub(crate) const MAX_BINDINGS: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectionRevision {
