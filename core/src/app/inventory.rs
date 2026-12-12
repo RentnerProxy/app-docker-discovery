@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Issue, MAX_CONTAINERS, labels};
+use crate::{Issue, MAX_CONTAINERS, check_candidate_size, labels};
 
 const MAX_ISSUES: usize = 20;
 
@@ -29,10 +30,29 @@ pub(super) struct Inventory {
 
 impl Inventory {
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
-        let inventory: Self = serde_json::from_slice(bytes).ok()?;
-        (inventory.candidates.len() <= MAX_CONTAINERS
-            && inventory.candidates.iter().all(Candidate::valid))
-        .then_some(inventory)
+        let mut inventory: Self = serde_json::from_slice(bytes).ok()?;
+        let candidates = &mut inventory.candidates;
+        if candidates.len() > MAX_CONTAINERS {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        for row in candidates.iter() {
+            if !row.valid() || !seen.insert(&row.container_id) {
+                return None;
+            }
+        }
+        labels::mark_conflicts(candidates.iter_mut().map(|row| {
+            (
+                row.source_id.as_deref(),
+                row.domains.as_slice(),
+                &mut row.issues,
+            )
+        }));
+        if candidates.iter().any(|row| row.issues.len() > MAX_ISSUES) {
+            return None;
+        }
+        check_candidate_size(candidates).ok()?;
+        Some(inventory)
     }
 }
 
@@ -73,18 +93,18 @@ struct Candidate {
 
 impl Candidate {
     fn valid(&self) -> bool {
+        let mut domains = BTreeSet::new();
         labels::container_id(&self.container_id)
-            && self.source_id.as_deref().is_none_or(valid_source)
+            && self.source_id.as_deref().is_none_or(labels::source_id)
             && self.domains.len() <= labels::MAX_DOMAINS
             && self
                 .domains
                 .iter()
-                .all(|domain| labels::canonical_proxy_domain(domain))
+                .all(|domain| domains.insert(domain) && labels::canonical_proxy_domain(domain))
             && self
                 .target
                 .as_ref()
                 .is_none_or(|target| labels::network_name(&target.network))
-            && self.issues.len() <= MAX_ISSUES
     }
 }
 
@@ -102,16 +122,6 @@ struct Target {
 enum Scheme {
     Http,
     Https,
-}
-
-fn valid_source(value: &str) -> bool {
-    match value.split_once(':') {
-        Some(("label" | "name", name)) => labels::network_name(name),
-        Some(("compose", name)) => name.split_once('/').is_some_and(|(project, service)| {
-            labels::network_name(project) && labels::network_name(service)
-        }),
-        _ => false,
-    }
 }
 
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>

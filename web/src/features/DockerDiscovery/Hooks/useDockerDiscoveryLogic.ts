@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { dockerDiscoveryCopy } from '../copy.ts'
 import type {
     Candidate,
+    CandidateDetail,
     DiscoveryView,
     DockerDiscoveryLogic,
     Inventory,
@@ -48,6 +49,38 @@ function summarizeDomains(domains: string[]) {
     return summary.join(', ') || null
 }
 
+function hasMapping(candidate: Candidate) {
+    return candidate.sourceId !== null && candidate.target !== null && candidate.domains.length > 0
+}
+
+function candidateConflicts(candidate: Candidate, inventory: Inventory) {
+    const source = candidate.issues.includes('source_conflict') ? candidate.sourceId : null
+    const peersByClaim = new Map<string, Candidate[]>()
+    if (source) peersByClaim.set(source, [])
+    if (candidate.issues.includes('domain_conflict')) {
+        for (const domain of candidate.domains) peersByClaim.set(domain, [])
+    }
+    if (!peersByClaim.size) return []
+
+    for (const peer of inventory.candidates) {
+        if (peer.containerId === candidate.containerId) continue
+        if (source && peer.sourceId === source) peersByClaim.get(source)?.push(peer)
+        for (const domain of new Set(peer.domains)) peersByClaim.get(domain)?.push(peer)
+    }
+
+    return [...peersByClaim].flatMap(([claim, peers]) => {
+        if (!peers.length) return []
+        // Keep each remote text node below 2,000 characters, even with maximum-length IDs.
+        const visible = peers
+            .slice(0, 4)
+            .map(({ sourceId, containerId }) =>
+                sourceId && sourceId !== claim ? `${sourceId} (${containerId})` : containerId,
+            )
+        if (peers.length > visible.length) visible.push(`… +${peers.length - visible.length}`)
+        return [{ claim, peers: visible.join(', ') }]
+    })
+}
+
 export function useDockerDiscoveryLogic(): DockerDiscoveryLogic {
     const context = useAppContext()
     const call = useAppCall()
@@ -89,6 +122,13 @@ export function useDockerDiscoveryLogic(): DockerDiscoveryLogic {
     // A replacement context (including permission changes) cannot display an older response.
     const loaded = result?.context === context && result?.request === request ? result : undefined
     const inventory = loaded?.inventory
+    const inventoryVerified = Boolean(
+        inventory?.configured &&
+        inventory.enabled &&
+        inventory.status === 'ready' &&
+        !inventory.stale &&
+        !inventory.error,
+    )
     let phase: DockerDiscoveryLogic['state']['phase'] = 'loading'
     if (context?.ready) {
         if (!permitted) phase = 'denied'
@@ -109,6 +149,7 @@ export function useDockerDiscoveryLogic(): DockerDiscoveryLogic {
                     options: [
                         { value: copy.noIssues, label: copy.noIssues },
                         { value: copy.needsAttention, label: copy.needsAttention },
+                        { value: copy.unverified, label: copy.unverified },
                     ],
                 },
             },
@@ -138,33 +179,52 @@ export function useDockerDiscoveryLogic(): DockerDiscoveryLogic {
                             status: {
                                 badge: candidate.issues.length
                                     ? { tone: 'warning', label: copy.needsAttention }
-                                    : { tone: 'positive', label: copy.noIssues },
+                                    : inventoryVerified && hasMapping(candidate)
+                                      ? { tone: 'positive', label: copy.noIssues }
+                                      : { tone: 'warning', label: copy.unverified },
                             },
                         },
                     },
                 ]
             }) ?? []
         )
-    }, [copy, inventory, search])
+    }, [copy, inventory, inventoryVerified, search])
     const selected =
         selection?.result === loaded
             ? inventory?.candidates.find(({ containerId }) => containerId === selection?.id)
             : undefined
+    let candidate: CandidateDetail | undefined
+    if (selected && inventory) {
+        const conflicts = candidateConflicts(selected, inventory)
+        const visibleConflicts = conflicts.slice(0, 8)
+        candidate = {
+            candidate: selected,
+            target: formatTarget(selected.target),
+            issues: [...new Set(selected.issues.map((issue) => copy.issues[issue]))],
+            verified: inventoryVerified && hasMapping(selected),
+            conflicts: visibleConflicts,
+            remainingConflicts: conflicts.length - visibleConflicts.length,
+        }
+    }
+    const unverifiedReady = inventory?.status === 'ready' && !inventoryVerified
+    let emptyHeading: string = copy.noMatches
+    if (!inventory?.candidates.length)
+        emptyHeading = inventoryVerified ? copy.empty : copy.unverified
+
     return {
         state: {
             copy,
             view,
             phase,
             inventory,
-            statusTone: inventory && statusTones[inventory.status],
+            statusTone: inventory && (unverifiedReady ? 'warning' : statusTones[inventory.status]),
+            statusLabel:
+                inventory && (unverifiedReady ? copy.unverified : copy.connector[inventory.status]),
+            emptyHeading,
             search,
             columns,
             rows,
-            candidate: selected && {
-                candidate: selected,
-                target: formatTarget(selected.target),
-                issues: [...new Set(selected.issues.map((issue) => copy.issues[issue]))],
-            },
+            candidate,
         },
         handler: {
             handleRefresh: () => {

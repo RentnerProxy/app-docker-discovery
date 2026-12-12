@@ -12,6 +12,13 @@ const { default: DockerDiscovery } = await import('@/features/DockerDiscovery/in
 const { openAppUi, settle } = await import('../support/remote-platform.tsx')
 
 const containerId = 'a'.repeat(64)
+const candidate = {
+    containerId,
+    sourceId: 'compose:demo/web',
+    domains: ['site.example.com', 'www.example.com'],
+    target: { scheme: 'https', address: '2001:db8::1', port: 8443, network: 'shared-web' },
+    issues: ['invalid_upstream_tls_name'],
+} satisfies Inventory['candidates'][number]
 const inventory = {
     connectionId: 'platform-docker',
     configurationRevision: 7,
@@ -20,15 +27,7 @@ const inventory = {
     status: 'unavailable',
     stale: true,
     error: 'endpoint_unavailable',
-    candidates: [
-        {
-            containerId,
-            sourceId: 'compose:demo/web',
-            domains: ['site.example.com', 'www.example.com'],
-            target: { scheme: 'https', address: '2001:db8::1', port: 8443, network: 'shared-web' },
-            issues: ['invalid_upstream_tls_name'],
-        },
-    ],
+    candidates: [candidate],
 } satisfies Inventory
 
 let platform: Awaited<ReturnType<typeof openAppUi>> | undefined
@@ -124,7 +123,7 @@ test('finds domains beyond the table cell preview without another inventory call
             ...inventory,
             candidates: [
                 {
-                    ...inventory.candidates[0],
+                    ...candidate,
                     domains: [
                         ...Array.from(
                             { length: 60 },
@@ -145,6 +144,150 @@ test('finds domains beyond the table cell preview without another inventory call
     await remote.emit(search, 'change', { value: hiddenDomain.toUpperCase() })
     expect(table.properties.rows).toMatchObject([{ id: containerId }])
     expect(remote.calls).toHaveLength(1)
+    assertNativeTree(remote.root)
+})
+
+test('identifies competing sources and domains hidden by the search in German', async () => {
+    const sourcePeer = 'b'.repeat(64)
+    const domainPeer = 'c'.repeat(64)
+    const selected = {
+        ...candidate,
+        domains: ['selected.example.com', 'shared.example.com'],
+        issues: ['source_conflict', 'domain_conflict'],
+    } satisfies Inventory['candidates'][number]
+    const remote = await open({
+        locale: 'de-DE',
+        answer: () => ({
+            ...inventory,
+            candidates: [
+                selected,
+                { ...selected, containerId: sourcePeer, domains: ['another.example.com'] },
+                {
+                    ...selected,
+                    containerId: domainPeer,
+                    sourceId: 'name:other',
+                    domains: ['shared.example.com'],
+                },
+            ],
+        }),
+    })
+    await remote.emit(remote.find('ui-text-field'), 'change', { value: 'selected.example.com' })
+    const table = remote.find('ui-data-table')
+    expect(table.properties.rows).toMatchObject([{ id: containerId }])
+    await remote.emit(table, 'action', { action: 'details', row: containerId })
+    const dialog = remote.find('ui-dialog', { heading: 'Quelldetails' })
+    const detail = remote.text(dialog)
+    expect(detail).toContain('Konkurrierende Container')
+    expect(detail).toContain(`compose:demo/web${sourcePeer}`)
+    expect(detail).toContain(`shared.example.comname:other (${domainPeer})`)
+    expect(detail).toContain('Inventar nicht verifiziert')
+    expect(detail).not.toContain('another.example.com')
+    expect(remote.calls).toHaveLength(1)
+    assertNativeTree(remote.root)
+})
+
+test('keeps upstream conflict warnings when no competing inventory row exists', async () => {
+    const remote = await open({
+        answer: () => ({
+            ...inventory,
+            enabled: true,
+            status: 'ready',
+            stale: false,
+            error: null,
+            candidates: [{ ...candidate, issues: ['source_conflict', 'domain_conflict'] }],
+        }),
+    })
+    const table = remote.find('ui-data-table')
+    await remote.emit(table, 'action', { action: 'details', row: containerId })
+    const detail = remote.text(remote.find('ui-dialog'))
+    expect(detail).toContain('Several containers claim the same source.')
+    expect(detail).toContain(
+        'One or more domains conflict with another Docker source or proxy host.',
+    )
+    expect(detail).not.toContain('Competing containers')
+    expect(detail).not.toContain('No issues')
+    assertNativeTree(remote.root)
+})
+
+test('caps the number of conflicting claims and competing containers shown in the remote dialog', async () => {
+    const domains = Array.from({ length: 10 }, (_, index) => `host-${index}.example.com`)
+    const selected = {
+        ...candidate,
+        domains,
+        issues: ['domain_conflict'],
+    } satisfies Inventory['candidates'][number]
+    const peers = ['b', 'c', 'd', 'e', 'f'].map((digit) => ({
+        ...selected,
+        containerId: digit.repeat(64),
+        sourceId: 'compose:' + digit.repeat(128) + '/' + digit.repeat(128),
+    }))
+    const remote = await open({
+        answer: () => ({ ...inventory, candidates: [selected, ...peers] }),
+    })
+    const table = remote.find('ui-data-table')
+    await remote.emit(table, 'action', { action: 'details', row: containerId })
+    const texts = remote.all('ui-text', remote.find('ui-dialog')).map((node) => remote.text(node))
+    const preview = texts.filter((text) => text.endsWith('… +1'))
+    expect(preview).toHaveLength(8)
+    expect(preview.every((text) => text.length < 2_000)).toBe(true)
+    expect(preview.every((text) => !text.includes(peers[4]!.containerId))).toBe(true)
+    expect(texts).toContain('… +2')
+    assertNativeTree(remote.root)
+})
+
+const verifiedInventory: Inventory = {
+    ...inventory,
+    enabled: true,
+    status: 'ready',
+    stale: false,
+    error: null,
+    candidates: [{ ...candidate, issues: [] }],
+}
+
+test.each([
+    { reason: 'ready', change: {}, verified: true },
+    { reason: 'stale', change: { stale: true }, verified: false },
+    { reason: 'disabled', change: { enabled: false }, verified: false },
+    { reason: 'unconfigured', change: { configured: false }, verified: false },
+    { reason: 'connecting', change: { status: 'connecting' }, verified: false },
+    { reason: 'error', change: { error: 'controller_unavailable' }, verified: false },
+] as const)(
+    'only presents a clean candidate when the inventory is verified ($reason)',
+    async ({ change, verified }) => {
+        const remote = await open({ answer: () => ({ ...verifiedInventory, ...change }) })
+        const table = remote.find('ui-data-table')
+        const label = verified ? 'No issues' : 'Inventory not verified'
+        expect(table.properties.rows).toMatchObject([
+            { cells: { status: { badge: { tone: verified ? 'positive' : 'warning', label } } } },
+        ])
+        await remote.emit(table, 'action', { action: 'details', row: containerId })
+        expect(remote.text(remote.find('ui-dialog'))).toContain(label)
+        expect(
+            remote.all('ui-badge').some(({ properties }) => properties.tone === 'positive'),
+        ).toBe(verified)
+        assertNativeTree(remote.root)
+    },
+)
+
+test('does not present an incomplete mapping as clean even when the connector is ready', async () => {
+    const candidates = [{ sourceId: null }, { target: null }, { domains: [] }].map(
+        (missing, index) => ({
+            ...candidate,
+            containerId: String(index).repeat(64),
+            issues: [],
+            ...missing,
+        }),
+    )
+    const remote = await open({ answer: () => ({ ...verifiedInventory, candidates }) })
+    const table = remote.find('ui-data-table')
+    expect(table.properties.rows).toMatchObject(
+        candidates.map(({ containerId: id }) => ({
+            id,
+            cells: { status: { badge: { tone: 'warning', label: 'Inventory not verified' } } },
+        })),
+    )
+    await remote.emit(table, 'action', { action: 'details', row: '0'.repeat(64) })
+    expect(remote.text(remote.find('ui-dialog'))).not.toContain('No issues')
     assertNativeTree(remote.root)
 })
 
@@ -191,7 +334,7 @@ test('rejects invalid bounded payloads and refreshes the cached inventory explic
         answer: () => {
             reads += 1
             return reads === 1
-                ? { ...inventory, candidates: Array(257).fill(inventory.candidates[0]) }
+                ? { ...inventory, candidates: Array(257).fill(candidate) }
                 : refresh.promise
         },
     })

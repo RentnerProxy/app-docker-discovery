@@ -6,16 +6,18 @@ export default function ConnectionDetails({
     copy,
     inventory,
     tone,
+    statusLabel,
 }: {
     readonly copy: DiscoveryCopy
     readonly inventory: Inventory
     readonly tone: StatusTone
+    readonly statusLabel: string
 }) {
     return (
         <Card heading={copy.connectionHeading} description={copy.managed}>
             <DescriptionList columns={2}>
                 <DescriptionItem label={copy.status}>
-                    <Badge tone={tone} label={copy.connector[inventory.status]} icon="auto" />
+                    <Badge tone={tone} label={statusLabel} icon="auto" />
                 </DescriptionItem>
                 <DescriptionItem label={copy.connection}>
                     {inventory.configured ? copy.configured : copy.notConfigured}

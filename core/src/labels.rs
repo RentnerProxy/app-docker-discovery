@@ -123,7 +123,9 @@ pub(super) fn candidate(container: ContainerObservation) -> Option<Candidate> {
         &mut issues,
     );
     let tls_label = labels.get("rentnerproxy.upstream-tls-server-name");
-    let upstream_tls_server_name = tls_label.filter(|value| canonical_domain(value)).cloned();
+    let upstream_tls_server_name = tls_label
+        .filter(|value| canonical_proxy_domain(value))
+        .cloned();
     if (scheme == "https" && upstream_tls_server_name.is_none())
         || (scheme != "https" && tls_label.is_some())
     {
@@ -173,6 +175,16 @@ fn reference(value: Option<&String>, issue: Issue, issues: &mut Vec<Issue>) -> O
     } else {
         issues.push(issue);
         None
+    }
+}
+
+pub(super) fn source_id(value: &str) -> bool {
+    match value.split_once(':') {
+        Some(("label" | "name", name)) => network_name(name),
+        Some(("compose", name)) => name
+            .split_once('/')
+            .is_some_and(|(project, service)| network_name(project) && network_name(service)),
+        _ => false,
     }
 }
 
@@ -281,27 +293,30 @@ fn usable_address(address: &IpAddr) -> bool {
         }
 }
 
-pub(super) fn conflicts(candidates: &mut [Candidate]) {
-    let mut owners = BTreeMap::<String, usize>::new();
-    let mut sources = BTreeMap::<String, usize>::new();
-    for candidate in candidates.iter() {
-        if let Some(source) = &candidate.source_id {
-            *sources.entry(source.clone()).or_default() += 1;
+// Both raw observations and the broker projection supply unique domains per container.
+// The projection intentionally omits the private host configuration fields.
+pub(super) fn mark_conflicts<'a>(
+    candidates: impl Iterator<Item = (Option<&'a str>, &'a [String], &'a mut Vec<Issue>)>,
+) {
+    let rows: Vec<_> = candidates.collect();
+    let mut owners = BTreeMap::<_, usize>::new();
+    let mut sources = BTreeMap::<_, usize>::new();
+    for &(source, domains, _) in &rows {
+        if let Some(source) = source {
+            *sources.entry(source).or_default() += 1;
         }
-        for domain in &candidate.domains {
-            *owners.entry(domain.clone()).or_default() += 1;
+        for domain in domains {
+            *owners.entry(domain).or_default() += 1;
         }
     }
-    for candidate in candidates {
-        if candidate
-            .source_id
-            .as_ref()
-            .is_some_and(|source| sources[source] > 1)
-        {
-            candidate.issues.push(Issue::SourceConflict);
+    for (source, domains, issues) in rows {
+        if source.is_some_and(|id| sources[id] > 1) && !issues.contains(&Issue::SourceConflict) {
+            issues.push(Issue::SourceConflict);
         }
-        if candidate.domains.iter().any(|domain| owners[domain] > 1) {
-            candidate.issues.push(Issue::DomainConflict);
+        if domains.iter().any(|domain| owners[domain] > 1)
+            && !issues.contains(&Issue::DomainConflict)
+        {
+            issues.push(Issue::DomainConflict);
         }
     }
 }

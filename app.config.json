@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "id": "rentnerproxy.docker-discovery",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "display": {
     "name": "Docker Discovery",
     "summary": "View the Docker inventory observed by this RentnerProxy installation.",
@@ -25,7 +25,7 @@
   "resources": {
     "startupTimeoutMs": 10000,
     "drainTimeoutMs": 2000,
-    "memoryMiB": 32,
+    "memoryMiB": 64,
     "processLimit": 16
   }
 }

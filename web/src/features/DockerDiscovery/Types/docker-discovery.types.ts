@@ -15,6 +15,9 @@ export type CandidateDetail = {
     readonly candidate: Candidate
     readonly target: string | null
     readonly issues: readonly string[]
+    readonly verified: boolean
+    readonly conflicts: readonly { readonly claim: string; readonly peers: string }[]
+    readonly remainingConflicts: number
 }
 
 export type DockerDiscoveryLogic = {
@@ -24,6 +27,8 @@ export type DockerDiscoveryLogic = {
         readonly phase: 'loading' | 'denied' | 'error' | 'ready'
         readonly inventory: Inventory | undefined
         readonly statusTone: StatusTone | undefined
+        readonly statusLabel: string | undefined
+        readonly emptyHeading: string
         readonly search: string
         readonly candidate: CandidateDetail | undefined
         readonly columns: InventoryTable['columns']
