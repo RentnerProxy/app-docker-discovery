@@ -25,7 +25,7 @@
   "resources": {
     "startupTimeoutMs": 10000,
     "drainTimeoutMs": 2000,
-    "memoryMiB": 32,
+    "memoryMiB": 64,
     "processLimit": 16
   }
 }

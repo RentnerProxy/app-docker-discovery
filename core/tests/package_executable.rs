@@ -333,6 +333,56 @@ async fn computes_conflicts_from_each_complete_projection_without_losing_broker_
 }
 
 #[tokio::test]
+async fn handles_a_full_inventory_within_the_packaged_memory_budget() {
+    let fixture = Fixture::new(BootstrapSource::Install).await;
+    let mut snapshot = inventory();
+    let mut row = snapshot["candidates"][0].clone();
+    row["issues"] = json!([]);
+    snapshot["candidates"] = (0..256)
+        .map(|id| {
+            row["containerId"] = json!(format!("{id:064x}"));
+            row["domains"] = (0..100)
+                .map(|index| json!(format!("host-{id:03}-{index:02}.service.example")))
+                .collect();
+            row.clone()
+        })
+        .collect();
+    let payload = snapshot.to_string();
+    assert!((800_000..900_000).contains(&payload.len()));
+    let (status, result) = fixture.read(StatusCode::OK, payload).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = result["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 256);
+    assert!(
+        rows.iter()
+            .all(|row| row["issues"] == json!(["source_conflict"]))
+    );
+
+    // Platform's fallback watchdog counts resident memory, including file mappings.
+    // Measure the actual packaged process, independent of the test runner and debug builds.
+    #[cfg(target_os = "linux")]
+    if env::var_os("APP_DISCOVERY_EXECUTABLE").is_some() {
+        let config: Value = serde_json::from_str(include_str!("../../app.config.json")).unwrap();
+        let limit_kib = config["resources"]["memoryMiB"].as_u64().unwrap() * 1024;
+        let pid = fixture.child.id().unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let peak_kib: u64 = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .expect("Linux reports the peak resident set")
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            peak_kib <= limit_kib,
+            "Packaged app used {peak_kib} KiB with a {limit_kib} KiB limit"
+        );
+    }
+}
+
+#[tokio::test]
 async fn enforces_response_limits_after_adding_conflict_warnings() {
     let fixture = Fixture::new(BootstrapSource::Install).await;
     let mut snapshot = inventory();
