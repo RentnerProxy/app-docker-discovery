@@ -10,7 +10,6 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use rentnerproxy_app_runtime::{AppProblem, Bootstrap, BoxError};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use tokio::{net::UnixStream, task::JoinHandle, time::timeout};
 
 use super::inventory::Inventory;
@@ -65,7 +64,7 @@ impl InventoryClient {
         })
     }
 
-    pub(super) async fn read_inventory(&self) -> Result<Value, AppProblem> {
+    pub(super) async fn inventory(&self) -> Result<Inventory, AppProblem> {
         let bytes = self
             .read(INVENTORY_PATH)
             .await
@@ -78,8 +77,7 @@ impl InventoryClient {
                 }
                 BrokerError::InvalidResponse => invalid_response(),
             })?;
-        let inventory = Inventory::parse(&bytes).ok_or_else(invalid_response)?;
-        serde_json::to_value(inventory).map_err(|_| AppProblem::internal())
+        Inventory::parse(&bytes).ok_or_else(invalid_response)
     }
 
     pub(super) async fn plan<T: DeserializeOwned>(&self) -> Result<T, BrokerError> {

@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
+use std::time::SystemTime;
 
+use rentnerproxy_app_runtime::AppProblem;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 
 use crate::{Issue, MAX_CONTAINERS, check_candidate_size, labels};
 
@@ -29,6 +32,38 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    /// Sample only usable targets from an authorized current inventory. The observation
+    /// timestamp is when this provider read the broker, never a container start time.
+    pub(super) fn observations(&self, limit: usize) -> Result<Value, AppProblem> {
+        if !self.enabled
+            || !self.configured
+            || !matches!(self.status, Status::Ready)
+            || self.stale
+            || self.error.is_some()
+        {
+            return Err(AppProblem::unavailable("Docker inventory is not current"));
+        }
+        let now = humantime::format_rfc3339_millis(SystemTime::now()).to_string();
+        let observations: Vec<_> = self
+            .candidates
+            .iter()
+            .filter(|row| {
+                row.source_id.is_some() && row.issues.is_empty() && !row.domains.is_empty()
+            })
+            .filter_map(|row| {
+                let target = row.target.as_ref()?;
+                Some(json!({
+                    "workloadId":row.container_id,
+                    "observedAt":now,
+                    "address":target.address,
+                    "port":target.port,
+                }))
+            })
+            .take(limit)
+            .collect();
+        Ok(json!({"connectionId": self.connection_id, "observations": observations}))
+    }
+
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let mut inventory: Self = serde_json::from_slice(bytes).ok()?;
         let candidates = &mut inventory.candidates;

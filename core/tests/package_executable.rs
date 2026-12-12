@@ -395,6 +395,46 @@ fn inventory() -> Value {
 }
 
 #[tokio::test]
+async fn provider_observations_require_the_assigned_connection_and_a_current_inventory() {
+    let fixture = Fixture::new(BootstrapSource::IsolatedPackage).await;
+    let ask =
+        |connection: &str| {
+            fixture.call("/app/v1/providers/docker-discovery",APP_AUTHORIZATION,
+        json!({"profile":"docker-discovery","payload":{"connectionId":connection,"limit":1}}))
+        };
+    assert_eq!(
+        timeout(TEST_TIMEOUT, ask("another")).await.unwrap().0,
+        StatusCode::FORBIDDEN
+    );
+    let sample = async |value: Value| {
+        let reply = fixture.core_reply(INVENTORY_PATH, StatusCode::OK, value.to_string().into());
+        tokio::join!(ask("platform-docker"), reply).0
+    };
+    let mut snapshot = inventory();
+    let (status, conflict) = timeout(TEST_TIMEOUT, sample(snapshot.clone()))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(conflict["payload"]["observations"], json!([]));
+    snapshot["candidates"][0]["issues"] = json!([]);
+    let (status, result) = timeout(TEST_TIMEOUT, sample(snapshot.clone()))
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let items = result["payload"]["observations"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["workloadId"], "a".repeat(64));
+    assert_eq!(items[0]["address"], "172.20.0.10");
+    assert_eq!(items[0]["port"], 8080);
+    assert!(items[0]["observedAt"].is_string());
+    snapshot["stale"] = json!(true);
+    assert_eq!(
+        timeout(TEST_TIMEOUT, sample(snapshot)).await.unwrap().0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn returns_the_projected_inventory_using_the_core_generation() {
     let fixture = Fixture::new(BootstrapSource::IsolatedPackage).await;
     for (path, field) in [("/app/v1/health", "healthy"), ("/app/v1/ready", "ready")] {
@@ -407,6 +447,12 @@ async fn returns_the_projected_inventory_using_the_core_generation() {
         assert_eq!(status, StatusCode::OK);
         let document: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(document[field], true);
+        if field == "ready" {
+            assert_eq!(
+                document["providers"],
+                json!([{"id":"docker-discovery","profile":"docker-discovery","version":"1.0.0"}])
+            );
+        }
     }
     let activate = fixture.request(
         Method::POST,

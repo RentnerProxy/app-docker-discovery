@@ -12,7 +12,8 @@ use std::{
 
 use rentnerproxy_app_runtime::{
     ApiRequest, App, AppIdentity, AppProblem, AppServer, BOOTSTRAP_FD_VARIABLE, Bootstrap,
-    BoxError, Capability, PlatformClient, Readiness, UiBridge,
+    BoxError, Capability, PlatformClient, ProviderInvocation, ProviderRegistration, Readiness,
+    UiBridge,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,6 +24,7 @@ use self::{inventory::ConnectionId, platform::InventoryClient};
 const APP_ID: &str = "rentnerproxy.docker-discovery";
 const RUNTIME_PROFILE: &str = "rentnerproxy-linux-v1";
 const CAPABILITY: &str = "docker.inventory.observe.v1";
+const PROVIDER: &str = "docker-discovery";
 const SCOPE: &str = "dockerConnections";
 const MAX_BOOTSTRAP_BYTES: u64 = 4096;
 const MAX_REQUEST_BYTES: usize = 4096;
@@ -38,6 +40,24 @@ struct DiscoveryApp {
 }
 
 impl App for DiscoveryApp {
+    async fn invoke_provider(&self, invocation: ProviderInvocation) -> Result<Value, AppProblem> {
+        let payload = invocation.payload();
+        if payload["connectionId"] != "platform-docker" {
+            return Err(AppProblem::new(
+                403,
+                "scopeDenied",
+                "Unknown Docker connection",
+            ));
+        }
+        // The SDK schema has already checked that the limit is an integer in 1..=100,
+        // including integral JSON numbers spelled with a decimal point.
+        let limit = payload["limit"]
+            .as_f64()
+            .ok_or_else(|| AppProblem::invalid_request("Invalid observation limit"))?
+            as usize;
+        self.platform.inventory().await?.observations(limit)
+    }
+
     async fn call(&self, request: ApiRequest) -> Result<Value, AppProblem> {
         if request.operation_id() != "read-inventory" {
             return Err(AppProblem::not_found());
@@ -45,7 +65,8 @@ impl App for DiscoveryApp {
         let query = InventoryRequest::deserialize(request.payload())
             .map_err(|_| AppProblem::invalid_request("Expected the platform-docker connection"))?;
         match query.connection_id {
-            ConnectionId::PlatformDocker => self.platform.read_inventory().await,
+            ConnectionId::PlatformDocker => serde_json::to_value(self.platform.inventory().await?)
+                .map_err(|_| AppProblem::internal()),
         }
     }
 }
@@ -69,7 +90,7 @@ pub async fn run() -> Result<(), BoxError> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let server = AppServer::bind(
         &bootstrap,
-        Readiness::new(),
+        Readiness::new().provider(ProviderRegistration::new(PROVIDER, PROVIDER)),
         DiscoveryApp {
             platform: platform.clone(),
         },
