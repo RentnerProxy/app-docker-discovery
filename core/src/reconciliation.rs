@@ -1,19 +1,16 @@
 //! Read-only planning against one connection and a complete platform host view.
 
+mod bindings;
 mod platform;
 
 use crate::{Candidate, ContainerObservation, InventoryError, Issue, discover_candidates};
 use std::{collections::BTreeSet, error::Error, fmt};
 
+pub use bindings::{BindingState, EndpointKey, SourceBinding};
 use platform::PlatformIndex;
-pub use platform::{ApprovedReferences, HostOwner, HostSnapshot, PlatformSnapshot, SourceBinding};
+pub use platform::{ApprovedReferences, HostOwner, HostSnapshot, PlatformSnapshot};
 
 const MAX_BINDINGS: usize = 1_024;
-
-/// The platform's opaque hash of the Docker endpoint origin. The public grant ID
-/// stays constant when a user changes daemons and cannot identify a host binding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EndpointKey(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectionRevision {
@@ -34,6 +31,7 @@ pub struct ObservationSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
+    SocketReviewRequired,
     InvalidCandidate,
     OwnerLimit,
     DomainLimit,
@@ -108,7 +106,6 @@ pub fn preview(
     if observations.connection.endpoint != platform.connection.endpoint {
         return Err(PreviewError::EndpointMismatch);
     }
-    let index = PlatformIndex::new(platform)?;
     let current = observations.enabled
         && observations.ready
         && !observations.stale
@@ -117,6 +114,7 @@ pub fn preview(
         && observations.connection == platform.connection;
     let candidates =
         discover_candidates(observations.containers).map_err(PreviewError::Inventory)?;
+    let index = PlatformIndex::new(platform, &candidates)?;
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for candidate in candidates {
@@ -128,10 +126,13 @@ pub fn preview(
             .source_id
             .clone()
             .unwrap_or_else(|| format!("container:{}", candidate.container_id));
-        let decision = if current {
-            evaluate(&candidate, binding, &index)
-        } else {
-            Decision::Unavailable
+        let decision = match binding {
+            _ if !current => Decision::Unavailable,
+            Some(entry) if entry.owner.state == BindingState::Detached => Decision::Detached,
+            Some(entry) if entry.legacy_socket => {
+                Decision::Conflict(Conflict::SocketReviewRequired)
+            }
+            _ => evaluate(&candidate, binding.map(|entry| entry.owner), &index),
         };
         if candidate.source_id.is_some() {
             seen.insert(source_id.clone());
@@ -139,7 +140,7 @@ pub fn preview(
         rows.push(PreviewRow {
             source_id,
             candidate: Some(candidate),
-            host_id: binding.map(|entry| entry.host_id.clone()),
+            host_id: binding.map(|entry| entry.owner.host_id.clone()),
             decision,
         });
     }
@@ -150,11 +151,13 @@ pub fn preview(
         rows.push(PreviewRow {
             source_id: source.into(),
             candidate: None,
-            host_id: Some(binding.host_id.clone()),
+            host_id: Some(binding.owner.host_id.clone()),
             decision: if !current {
                 Decision::Unavailable
-            } else if binding.detached {
+            } else if binding.owner.state == BindingState::Detached {
                 Decision::Detached
+            } else if binding.legacy_socket {
+                Decision::Unavailable
             } else {
                 Decision::Orphaned
             },
@@ -190,9 +193,6 @@ fn evaluate(
     binding: Option<&SourceBinding>,
     index: &PlatformIndex<'_>,
 ) -> Decision {
-    if binding.is_some_and(|binding| binding.detached) {
-        return Decision::Detached;
-    }
     let host = match index.resolve_host(candidate, binding) {
         Ok(host) => host,
         Err(conflict) => return Decision::Conflict(conflict),
