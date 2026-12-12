@@ -4,6 +4,7 @@
 mod app;
 mod labels;
 mod observation;
+pub mod reconciliation;
 
 #[cfg(unix)]
 pub use app::run;
@@ -123,10 +124,21 @@ pub fn discover_candidates(
         .filter_map(labels::candidate)
         .collect();
     candidates.sort_unstable_by(|a, b| a.container_id.cmp(&b.container_id));
-    labels::conflicts(&mut candidates);
-    let encoded = serde_json::to_vec(&candidates).map_err(InventoryError::CandidateEncoding)?;
+    labels::mark_conflicts(candidates.iter_mut().map(|row| {
+        (
+            row.source_id.as_deref(),
+            row.domains.as_slice(),
+            &mut row.issues,
+        )
+    }));
+    check_candidate_size(&candidates)?;
+    Ok(candidates)
+}
+
+fn check_candidate_size(candidates: &[impl Serialize]) -> Result<(), InventoryError> {
+    let encoded = serde_json::to_vec(candidates).map_err(InventoryError::CandidateEncoding)?;
     if encoded.len() > MAX_CANDIDATE_BYTES {
         return Err(InventoryError::InventoryTooLarge);
     }
-    Ok(candidates)
+    Ok(())
 }

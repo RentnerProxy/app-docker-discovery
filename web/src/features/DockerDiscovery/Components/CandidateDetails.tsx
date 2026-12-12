@@ -18,7 +18,7 @@ export default function CandidateDetails({
     readonly detail: CandidateDetail
     readonly onClose: () => void
 }) {
-    const { candidate, issues, target } = detail
+    const { candidate, conflicts, verified, issues, remainingConflicts, target } = detail
     return (
         <Dialog heading={copy.details} size="lg" onClose={onClose}>
             <Stack gap="md">
@@ -52,12 +52,28 @@ export default function CandidateDetails({
                 </Stack>
                 <Stack gap="sm">
                     <Text weight="bold">{copy.issuesHeading}</Text>
-                    {issues.length ? (
-                        issues.map((issue) => <Text key={issue}>{issue}</Text>)
-                    ) : (
-                        <Text tone="muted">{copy.noIssues}</Text>
-                    )}
+                    {!verified && <Text tone="muted">{copy.unverified}</Text>}
+                    {issues.map((issue) => (
+                        <Text key={issue}>{issue}</Text>
+                    ))}
+                    {verified && !issues.length && <Text tone="muted">{copy.noIssues}</Text>}
                 </Stack>
+                {conflicts.length > 0 && (
+                    <Stack gap="sm">
+                        <Text weight="bold">{copy.competingContainers}</Text>
+                        {conflicts.map(({ claim, peers }) => (
+                            <Stack key={claim} gap="sm">
+                                <Text weight="bold" mono>
+                                    {claim}
+                                </Text>
+                                <Text mono>{peers}</Text>
+                            </Stack>
+                        ))}
+                        {remainingConflicts > 0 && (
+                            <Text tone="muted">{`… +${remainingConflicts}`}</Text>
+                        )}
+                    </Stack>
+                )}
             </Stack>
             <Button slot="footer" label={copy.close} variant="secondary" onPress={onClose} />
         </Dialog>

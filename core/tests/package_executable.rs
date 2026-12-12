@@ -300,6 +300,70 @@ async fn returns_the_projected_inventory_using_the_core_generation() {
 }
 
 #[tokio::test]
+async fn computes_conflicts_from_each_complete_projection_without_losing_broker_warnings() {
+    let fixture = Fixture::new(BootstrapSource::Install).await;
+    let mut snapshot = inventory();
+    let mut web = snapshot["candidates"][0].clone();
+    web["issues"] = json!([]);
+    web["domains"] = json!(["first.example", "sample.example"]);
+    let mut replacement = web.clone();
+    replacement["containerId"] = json!("b".repeat(64));
+    replacement["domains"] = json!(["other.example"]);
+    replacement["issues"] = json!(["container_not_running", "source_conflict"]);
+    let mut competing = web.clone();
+    competing["containerId"] = json!("c".repeat(64));
+    competing["sourceId"] = Value::Null;
+    competing["domains"] = json!(["sample.example"]);
+    competing["issues"] = json!(["invalid_source"]);
+    let mut unrelated = competing.clone();
+    unrelated["containerId"] = json!("d".repeat(64));
+    unrelated["domains"] = json!(["isolated.example"]);
+    snapshot["candidates"] = json!([competing, web, unrelated, replacement]);
+
+    let (status, result) = fixture.read(StatusCode::OK, snapshot.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    snapshot["candidates"][0]["issues"] = json!(["invalid_source", "domain_conflict"]);
+    snapshot["candidates"][1]["issues"] = json!(["source_conflict", "domain_conflict"]);
+    assert_eq!(result, snapshot);
+
+    snapshot["candidates"] = json!([web]);
+    let (status, refreshed) = fixture.read(StatusCode::OK, snapshot.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refreshed, snapshot);
+}
+
+#[tokio::test]
+async fn enforces_response_limits_after_adding_conflict_warnings() {
+    let fixture = Fixture::new(BootstrapSource::Install).await;
+    let mut snapshot = inventory();
+    let mut row = snapshot["candidates"][0].clone();
+    row["issues"] = json!(vec!["container_not_running"; 19]);
+    snapshot["candidates"] = json!([row, row]);
+    snapshot["candidates"][1]["containerId"] = json!("b".repeat(64));
+    let (status, problem) = fixture.read(StatusCode::OK, snapshot.to_string()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(problem["code"], "invalidInventoryResponse");
+
+    row["issues"] = json!([]);
+    row["domains"] = json!(
+        (0..100)
+            .map(|index| format!("host-{index}.{}.example", "a".repeat(50)))
+            .collect::<Vec<_>>()
+    );
+    snapshot["candidates"] = (0..128)
+        .map(|id| {
+            row["containerId"] = json!(format!("{id:064x}"));
+            row.clone()
+        })
+        .collect();
+    let payload = snapshot.to_string();
+    assert!((900_000..1_048_576).contains(&payload.len()));
+    let (status, problem) = fixture.read(StatusCode::OK, payload).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(problem["code"], "invalidInventoryResponse");
+}
+
+#[tokio::test]
 async fn denies_unauthenticated_calls_and_hides_platform_error_details() {
     let fixture = Fixture::new(BootstrapSource::Install).await;
     let wrong = fixture.call(
@@ -352,7 +416,18 @@ async fn rejects_out_of_contract_platform_responses() {
     };
     let oversized_list = {
         let mut response = valid.clone();
-        response["candidates"] = json!(vec![valid["candidates"][0].clone(); 257]);
+        response["candidates"] = (0..257)
+            .map(|index| {
+                let mut row = valid["candidates"][0].clone();
+                row["containerId"] = json!(format!("{index:064x}"));
+                row
+            })
+            .collect();
+        response.to_string()
+    };
+    let repeated_container = {
+        let mut response = valid.clone();
+        response["candidates"] = json!(vec![valid["candidates"][0].clone(); 2]);
         response.to_string()
     };
     let field_errors = [
@@ -367,6 +442,7 @@ async fn rejects_out_of_contract_platform_responses() {
         ("/candidates/0/issues", json!(["unknown_issue"])),
         ("/candidates/0/issues", json!(vec!["domain_conflict"; 21])),
         ("/candidates/0/domains", json!(vec!["sample.example"; 101])),
+        ("/candidates/0/domains", json!(["a.example", "a.example"])),
     ]
     .map(|(field, value)| {
         let mut response = valid.clone();
@@ -382,6 +458,7 @@ async fn rejects_out_of_contract_platform_responses() {
     for invalid in [
         missing_error,
         oversized_list,
+        repeated_container,
         legacy_reference,
         duplicate,
         " ".repeat(1_048_577),

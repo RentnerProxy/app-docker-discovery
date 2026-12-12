@@ -10,6 +10,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Synchronization',
         network: 'Network',
         noIssues: 'No issues',
+        unverified: 'Inventory not verified',
+        competingContainers: 'Competing containers',
         issuesHeading: 'Issues',
         connection: 'Connection',
         connectionHeading: 'Docker connection',
@@ -56,7 +58,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Check the existing certificate and access-policy references.',
             container_not_running: 'Container stopped',
-            domain_conflict: 'This domain is already assigned to another proxy host.',
+            domain_conflict:
+                'One or more domains conflict with another Docker source or proxy host.',
             unsupported_orchestrator: 'Swarm and Kubernetes sources are not supported.',
             invalid_source: 'Set a valid stable rentnerproxy.id.',
             source_conflict: 'Several containers claim the same source. Use unique source IDs.',
@@ -87,6 +90,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Synchronisierung',
         network: 'Netzwerk',
         noIssues: 'Keine Probleme',
+        unverified: 'Inventar nicht verifiziert',
+        competingContainers: 'Konkurrierende Container',
         issuesHeading: 'Probleme',
         connection: 'Verbindung',
         connectionHeading: 'Docker-Verbindung',
@@ -135,7 +140,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Prüfe die Verweise auf vorhandene Zertifikate und Zugriffsregeln.',
             container_not_running: 'Container gestoppt',
-            domain_conflict: 'Diese Domain ist bereits einem anderen Proxy-Host zugeordnet.',
+            domain_conflict:
+                'Mindestens eine Domain kollidiert mit einer anderen Docker-Quelle oder einem Proxy-Host.',
             unsupported_orchestrator: 'Swarm- und Kubernetes-Quellen werden nicht unterstützt.',
             invalid_source: 'Setze eine gültige, feste rentnerproxy.id.',
             source_conflict:
@@ -169,6 +175,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Sincronización',
         network: 'Red',
         noIssues: 'Sin problemas',
+        unverified: 'Inventario sin verificar',
+        competingContainers: 'Contenedores en conflicto',
         issuesHeading: 'Problemas',
         connection: 'Conexión',
         connectionHeading: 'Conexión con Docker',
@@ -215,7 +223,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Comprueba las referencias a certificados y políticas existentes.',
             container_not_running: 'Contenedor detenido',
-            domain_conflict: 'Este dominio ya está asignado a otro host proxy.',
+            domain_conflict:
+                'Uno o varios dominios entran en conflicto con otro origen de Docker o con un host proxy.',
             unsupported_orchestrator: 'No se admiten orígenes Swarm ni Kubernetes.',
             invalid_source: 'Define una rentnerproxy.id estable y válida.',
             source_conflict: 'Varios contenedores reclaman el mismo origen. Usa IDs únicos.',
@@ -247,6 +256,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Synchronisation',
         network: 'Réseau',
         noIssues: 'Aucun problème',
+        unverified: 'Inventaire non vérifié',
+        competingContainers: 'Conteneurs en conflit',
         issuesHeading: 'Problèmes',
         connection: 'Connexion',
         connectionHeading: 'Connexion Docker',
@@ -294,7 +305,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Vérifiez les références aux certificats et politiques existants.',
             container_not_running: 'Conteneur arrêté',
-            domain_conflict: 'Ce domaine est déjà attribué à un autre hôte proxy.',
+            domain_conflict:
+                'Un ou plusieurs domaines entrent en conflit avec une autre source Docker ou un hôte proxy.',
             unsupported_orchestrator:
                 'Les sources Swarm et Kubernetes ne sont pas prises en charge.',
             invalid_source: 'Définissez un rentnerproxy.id stable et valide.',
@@ -328,6 +340,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Sincronizzazione',
         network: 'Rete',
         noIssues: 'Nessun problema',
+        unverified: 'Inventario non verificato',
+        competingContainers: 'Container in conflitto',
         issuesHeading: 'Problemi',
         connection: 'Connessione',
         connectionHeading: 'Connessione Docker',
@@ -374,7 +388,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Controlla i riferimenti a certificati e criteri esistenti.',
             container_not_running: 'Container arrestato',
-            domain_conflict: 'Questo dominio è già assegnato a un altro host proxy.',
+            domain_conflict:
+                'Uno o più domini sono in conflitto con un’altra sorgente Docker o un host proxy.',
             unsupported_orchestrator: 'Le sorgenti Swarm e Kubernetes non sono supportate.',
             invalid_source: 'Imposta un rentnerproxy.id stabile e valido.',
             source_conflict: 'Più container rivendicano la stessa sorgente. Usa ID univoci.',
@@ -406,6 +421,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Synchronisatie',
         network: 'Netwerk',
         noIssues: 'Geen problemen',
+        unverified: 'Inventaris niet geverifieerd',
+        competingContainers: 'Conflicterende containers',
         issuesHeading: 'Problemen',
         connection: 'Verbinding',
         connectionHeading: 'Docker-verbinding',
@@ -453,7 +470,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Controleer de verwijzingen naar bestaande certificaten en toegangsregels.',
             container_not_running: 'Container gestopt',
-            domain_conflict: 'Dit domein is al aan een andere proxyhost toegewezen.',
+            domain_conflict:
+                'Een of meer domeinen conflicteren met een andere Docker-bron of proxyhost.',
             unsupported_orchestrator: 'Swarm- en Kubernetes-bronnen worden niet ondersteund.',
             invalid_source: 'Stel een geldige vaste rentnerproxy.id in.',
             source_conflict: 'Meerdere containers claimen dezelfde bron. Gebruik unieke bron-ID’s.',
@@ -484,6 +502,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Synchronizacja',
         network: 'Sieć',
         noIssues: 'Brak problemów',
+        unverified: 'Inwentarz niezweryfikowany',
+        competingContainers: 'Kontenery w konflikcie',
         issuesHeading: 'Problemy',
         connection: 'Połączenie',
         connectionHeading: 'Połączenie Docker',
@@ -532,7 +552,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Sprawdź odwołania do istniejących certyfikatów i zasad dostępu.',
             container_not_running: 'Kontener zatrzymany',
-            domain_conflict: 'Ta domena jest już przypisana do innego hosta proxy.',
+            domain_conflict:
+                'Co najmniej jedna domena koliduje z innym źródłem Dockera lub hostem proxy.',
             unsupported_orchestrator: 'Źródła Swarm i Kubernetes nie są obsługiwane.',
             invalid_source: 'Ustaw prawidłowe i stałe rentnerproxy.id.',
             source_conflict:
@@ -565,6 +586,8 @@ export const dockerDiscoveryCopy = {
         synchronization: 'Sincronização',
         network: 'Rede',
         noIssues: 'Sem problemas',
+        unverified: 'Inventário não verificado',
+        competingContainers: 'Contentores em conflito',
         issuesHeading: 'Problemas',
         connection: 'Ligação',
         connectionHeading: 'Ligação Docker',
@@ -611,7 +634,8 @@ export const dockerDiscoveryCopy = {
             invalid_access_policy_reference:
                 'Verifique as referências a certificados e políticas existentes.',
             container_not_running: 'Contentor parado',
-            domain_conflict: 'Este domínio já está atribuído a outro host proxy.',
+            domain_conflict:
+                'Um ou mais domínios entram em conflito com outra origem Docker ou um host proxy.',
             unsupported_orchestrator: 'As origens Swarm e Kubernetes não são suportadas.',
             invalid_source: 'Defina um rentnerproxy.id estável e válido.',
             source_conflict: 'Vários contentores reivindicam a mesma origem. Use IDs únicos.',

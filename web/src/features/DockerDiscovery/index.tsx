@@ -35,7 +35,7 @@ export default function DockerDiscovery() {
             {state.phase === 'loading' && <State kind="loading" heading={copy.loading} />}
             {state.phase === 'denied' && <State kind="error" heading={copy.denied} />}
             {state.phase === 'error' && <State kind="error" heading={copy.loadError} />}
-            {inventory && state.statusTone && (
+            {inventory && state.statusTone && state.statusLabel && (
                 <Stack gap="md">
                     {inventory.stale && <Alert tone="warning">{copy.stale}</Alert>}
                     {inventory.error && (
@@ -46,7 +46,7 @@ export default function DockerDiscovery() {
                             <Stack gap="sm" align="start">
                                 <Badge
                                     tone={state.statusTone}
-                                    label={copy.connector[inventory.status]}
+                                    label={state.statusLabel}
                                     icon="auto"
                                 />
                             </Stack>
@@ -67,9 +67,7 @@ export default function DockerDiscovery() {
                                 rows={state.rows}
                                 rowActions={[{ id: 'details', label: copy.details }]}
                                 onAction={handler.handleRowAction}
-                                emptyHeading={
-                                    inventory.candidates.length > 0 ? copy.noMatches : copy.empty
-                                }
+                                emptyHeading={state.emptyHeading}
                                 itemLabel={copy.itemLabel}
                             />
                         </TabPanel>
@@ -78,6 +76,7 @@ export default function DockerDiscovery() {
                                 copy={copy}
                                 inventory={inventory}
                                 tone={state.statusTone}
+                                statusLabel={state.statusLabel}
                             />
                         </TabPanel>
                     </Tabs>
