@@ -176,15 +176,13 @@ pub fn preview(
             a.cmp(&b)
         })
     });
-    // Detached and orphaned records also occupy registry slots. Allocate the remaining
-    // slots in stable source order, independent of the order Docker returned the containers.
-    for row in rows
-        .iter_mut()
-        .filter(|row| row.decision == Decision::Create)
-        .skip(MAX_BINDINGS - platform.bindings.len())
-    {
-        row.decision = Decision::Conflict(Conflict::OwnerLimit);
-    }
+    // Detached, orphaned and historical records still occupy registry slots.
+    bindings::apply_registry_limit(
+        &mut rows,
+        platform.connection.endpoint,
+        platform.after_key.as_deref(),
+        MAX_BINDINGS - platform.bindings.len(),
+    )?;
     Ok(rows)
 }
 

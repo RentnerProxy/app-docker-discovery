@@ -7,7 +7,8 @@ use super::{
 use crate::{Candidate, labels};
 
 const MAX_HOSTS: usize = 1_024;
-const MAX_DOMAIN_RECORDS: usize = 16_384;
+// Includes domains reserved by redirects. Never truncate this view for matching.
+const MAX_DOMAIN_RECORDS: usize = 50_000;
 // Docker can describe more names than the platform permits on a single proxy host.
 const MAX_PROXY_HOST_DOMAINS: usize = 50;
 
@@ -52,6 +53,8 @@ pub struct PlatformSnapshot {
     /// True only when the bindings, hosts and reserved domains cover the entire platform view.
     pub complete: bool,
     pub bindings: Vec<SourceBinding>,
+    /// Last attempted source key in the current pass. A fresh worker starts with None.
+    pub after_key: Option<String>,
     pub hosts: Vec<HostSnapshot>,
     /// Domains occupied by resources that cannot be matched to a proxy host, such as redirects.
     pub reserved_domains: Vec<String>,

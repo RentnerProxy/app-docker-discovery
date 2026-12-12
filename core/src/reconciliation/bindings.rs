@@ -1,6 +1,6 @@
 //! Join a projected v1 owner registry to the observed connection without its endpoint URL.
 
-use super::PreviewError;
+use super::{Conflict, Decision, PreviewError, PreviewRow};
 use crate::{Candidate, labels};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -52,6 +52,43 @@ fn registry_key(endpoint: &str, source: &str) -> Result<String, PreviewError> {
     let bytes = serde_json::to_vec(&(endpoint, source))
         .map_err(|_| PreviewError::InvalidPlatformSnapshot)?;
     Ok(hex_digest(&Sha256::digest(bytes)))
+}
+
+/// Match the platform batch order even when only a few registry slots remain.
+/// The UI's source order and Docker's inventory order do not decide which source fits.
+pub(super) fn apply_registry_limit(
+    rows: &mut [PreviewRow],
+    endpoint: EndpointKey,
+    after_key: Option<&str>,
+    available: usize,
+) -> Result<(), PreviewError> {
+    if after_key.is_some_and(|key| !labels::hex_digest(key)) {
+        return Err(PreviewError::InvalidPlatformSnapshot);
+    }
+    if rows
+        .iter()
+        .filter(|row| row.decision == Decision::Create)
+        .count()
+        <= available
+    {
+        return Ok(());
+    }
+    let (EndpointKey::Origin(bytes) | EndpointKey::Unix(bytes)) = endpoint;
+    let current = hex_digest(&bytes);
+    let mut creates = Vec::new();
+    for row in rows
+        .iter_mut()
+        .filter(|row| row.decision == Decision::Create)
+    {
+        let key = registry_key(&current, &row.source_id)?;
+        let wrapped = after_key.is_some_and(|cursor| key.as_str() <= cursor);
+        creates.push(((wrapped, key), row));
+    }
+    creates.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (_, row) in creates.into_iter().skip(available) {
+        row.decision = Decision::Conflict(Conflict::OwnerLimit);
+    }
+    Ok(())
 }
 
 /// Unrecognized historical keys still consume registry slots but cannot confer ownership.

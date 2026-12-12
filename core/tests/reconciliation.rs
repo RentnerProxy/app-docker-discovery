@@ -64,6 +64,7 @@ fn platform() -> PlatformSnapshot {
         connection: connection(),
         complete: true,
         bindings: Vec::new(),
+        after_key: None,
         hosts: Vec::new(),
         reserved_domains: Vec::new(),
         approved_references: Vec::new(),
@@ -475,7 +476,7 @@ fn rejects_alternate_ip_spellings_as_tls_server_names() {
 }
 
 #[test]
-fn registry_capacity_includes_retained_bindings_and_is_allocated_in_source_order() {
+fn registry_capacity_includes_retained_bindings_and_respects_the_batch_cursor() {
     let mut platform = platform();
     platform.bindings = (0..1_023)
         .map(|id| SourceBinding {
@@ -488,11 +489,56 @@ fn registry_capacity_includes_retained_bindings_and_is_allocated_in_source_order
     let mut api = container(2);
     api["Config"]["Labels"]["rentnerproxy.id"] = json!("api");
     api["Config"]["Labels"]["rentnerproxy.domains"] = json!("api.example");
-    let rows = preview(observation([container(1), api]), &platform).unwrap();
+    let rows = preview(observation([container(1), api.clone()]), &platform).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].source_id, "label:api");
-    assert_eq!(rows[0].decision, Decision::Create);
-    assert_eq!(rows[1].decision, Decision::Conflict(Conflict::OwnerLimit));
+    // The key for docs sorts before api, even though its source name sorts after api.
+    assert_eq!(rows[0].decision, Decision::Conflict(Conflict::OwnerLimit));
+    assert_eq!(rows[1].decision, Decision::Create);
+    platform.after_key = Some(managed_platform().bindings.remove(0).key);
+    let resumed = preview(observation([api.clone(), container(1)]), &platform).unwrap();
+    assert_eq!(resumed[0].decision, Decision::Create);
+    assert_eq!(
+        resumed[1].decision,
+        Decision::Conflict(Conflict::OwnerLimit)
+    );
+    platform.after_key = Some("f".repeat(64));
+    assert_eq!(
+        preview(observation([api.clone(), container(1)]), &platform).unwrap(),
+        rows
+    );
+    platform.after_key = Some("invalid".into());
+    assert!(matches!(
+        preview(observation([api, container(1)]), &platform),
+        Err(PreviewError::InvalidPlatformSnapshot)
+    ));
+}
+
+#[test]
+fn complete_platform_domain_inventory_includes_the_last_reserved_name() {
+    let mut platform = managed_platform();
+    platform.hosts[0].owner = HostOwner::Manual;
+    platform.bindings.clear();
+    let sample = platform.hosts.remove(0);
+    for id in 0..999 {
+        let mut host = sample.clone();
+        host.id = format!("0193c005-0000-7000-8000-{id:012x}");
+        host.domains = (0..50)
+            .map(|name| format!("h{id}-{name}.example"))
+            .collect();
+        platform.hosts.push(host);
+    }
+    platform.reserved_domains = (0..49).map(|name| format!("r{name}.example")).collect();
+    platform.reserved_domains.push("docs.example".into());
+    assert_eq!(
+        decision(container(1), &platform),
+        Decision::Conflict(Conflict::DomainOccupied)
+    );
+    platform.reserved_domains.push("overflow.example".into());
+    assert!(matches!(
+        preview(observation([container(1)]), &platform),
+        Err(PreviewError::PlatformLimit)
+    ));
 }
 
 #[test]
