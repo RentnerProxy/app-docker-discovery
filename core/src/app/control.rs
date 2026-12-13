@@ -1,3 +1,5 @@
+mod scan;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use rentnerproxy_app_runtime::PlatformClient;
@@ -105,6 +107,8 @@ struct Applied {
 
 #[derive(Default)]
 struct Progress {
+    scan: scan::Progress,
+    scan_supported: bool,
     observation_support: bool,
     connection: Option<ConnectionRevision>,
     after: Option<String>,
@@ -152,6 +156,27 @@ pub(super) async fn run(client: PlatformClient, broker: InventoryClient) {
 }
 
 async fn reconcile(
+    broker: &InventoryClient,
+    committed: &str,
+    progress: &mut Progress,
+) -> Result<Duration, BrokerError> {
+    match broker.scan().await? {
+        Some(bytes) => {
+            progress.scan_supported = true;
+            let observation =
+                serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)?;
+            return progress
+                .scan
+                .reconcile(broker, committed, observation)
+                .await;
+        }
+        None if progress.scan_supported => return Err(BrokerError::InvalidResponse),
+        None => {}
+    }
+    legacy_reconcile(broker, committed, progress).await
+}
+
+async fn legacy_reconcile(
     broker: &InventoryClient,
     committed: &str,
     progress: &mut Progress,

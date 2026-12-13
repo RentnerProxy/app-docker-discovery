@@ -17,6 +17,9 @@ use super::inventory::Inventory;
 const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
 const PLAN_PATH: &str = "/platform/v1/docker-discovery/plan";
 const OBSERVATIONS_PATH: &str = "/platform/v1/docker-discovery/observations";
+const SCAN_PATH: &str = "/platform/v1/docker-discovery/scan";
+const SCAN_BINDINGS_PATH: &str = "/platform/v1/docker-discovery/scan-bindings";
+const RECONCILE_PATH: &str = "/platform/v1/docker-discovery/reconcile";
 const APPLY_PATH: &str = "/platform/v1/docker-discovery/apply";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const READ_DEADLINE: Duration = Duration::from_secs(3);
@@ -87,26 +90,51 @@ impl InventoryClient {
     }
 
     pub(super) async fn observations<T: DeserializeOwned>(&self) -> Result<Option<T>, BrokerError> {
-        let bytes = timeout(
-            READ_DEADLINE,
-            self.exchange(Method::GET, OBSERVATIONS_PATH, None),
-        )
-        .await
-        .map_err(|_| BrokerError::Unavailable)??;
-        bytes
+        self.optional_read(OBSERVATIONS_PATH)
+            .await?
             .map(|value| serde_json::from_slice(&value).map_err(|_| BrokerError::InvalidResponse))
             .transpose()
+    }
+
+    pub(super) async fn scan(&self) -> Result<Option<Bytes>, BrokerError> {
+        self.optional_read(SCAN_PATH).await
+    }
+
+    pub(super) async fn scan_bindings<T: DeserializeOwned>(&self) -> Result<T, BrokerError> {
+        let bytes = self.read(SCAN_BINDINGS_PATH).await?;
+        serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
+    }
+
+    async fn optional_read(&self, path: &str) -> Result<Option<Bytes>, BrokerError> {
+        timeout(READ_DEADLINE, self.exchange(Method::GET, path, None))
+            .await
+            .map_err(|_| BrokerError::Unavailable)?
     }
 
     pub(super) async fn apply<T: DeserializeOwned>(
         &self,
         request: &impl Serialize,
     ) -> Result<T, BrokerError> {
+        self.write(APPLY_PATH, request).await
+    }
+
+    pub(super) async fn reconcile<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, BrokerError> {
+        self.write(RECONCILE_PATH, request).await
+    }
+
+    async fn write<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        request: &impl Serialize,
+    ) -> Result<T, BrokerError> {
         let body = serde_json::to_vec(request).map_err(|_| BrokerError::InvalidResponse)?;
-        // An apply may already have succeeded on a timeout or transport failure. Send once.
+        // A write may already have succeeded on a timeout or transport failure. Send once.
         let bytes = timeout(
             APPLY_DEADLINE,
-            self.exchange(Method::POST, APPLY_PATH, Some(body)),
+            self.exchange(Method::POST, path, Some(body)),
         )
         .await
         .map_err(|_| BrokerError::Unavailable)??;
@@ -115,9 +143,8 @@ impl InventoryClient {
     }
 
     async fn read(&self, path: &str) -> Result<Bytes, BrokerError> {
-        timeout(READ_DEADLINE, self.exchange(Method::GET, path, None))
-            .await
-            .map_err(|_| BrokerError::Unavailable)??
+        self.optional_read(path)
+            .await?
             .ok_or(BrokerError::InvalidResponse)
     }
 
@@ -156,7 +183,7 @@ impl InventoryClient {
             .map_err(|_| BrokerError::Unavailable)?;
         let missing_route = match response.status() {
             StatusCode::OK => false,
-            StatusCode::NOT_FOUND if path == OBSERVATIONS_PATH => true,
+            StatusCode::NOT_FOUND if matches!(path, OBSERVATIONS_PATH | SCAN_PATH) => true,
             StatusCode::UNAUTHORIZED | StatusCode::PRECONDITION_FAILED => {
                 return Err(BrokerError::StaleGeneration);
             }
