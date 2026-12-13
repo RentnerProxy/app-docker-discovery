@@ -19,7 +19,28 @@ use crate::{
     },
 };
 
-const RETRY_AFTER: Duration = Duration::from_secs(30);
+const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum ScanBindings {
+    Inline(Vec<SourceBinding>),
+    Separate(Separate),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Separate {
+    Separate,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BindingLedger {
+    version: u8,
+    preview_token: String,
+    bindings: Vec<SourceBinding>,
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -41,7 +62,7 @@ pub(super) enum Scan {
         endpoint_kind: EndpointKind,
         revision: u32,
         preview_token: String,
-        bindings: Vec<SourceBinding>,
+        bindings: ScanBindings,
         facts: Vec<Fact>,
         pending: bool,
     },
@@ -53,6 +74,7 @@ pub(super) struct Progress {
     after: Option<String>,
     batches: usize,
     token: String,
+    separate_bindings: Option<Vec<SourceBinding>>,
     examined: BTreeSet<String>,
     submitted: bool,
     completed: Option<Instant>,
@@ -100,10 +122,12 @@ impl Progress {
                 ..Self::default()
             };
         }
-        if self.token != preview_token
-            || self.completed.is_some_and(|at| at.elapsed() >= RETRY_AFTER)
-        {
+        let token_changed = self.token != preview_token;
+        if token_changed {
             self.token.clone_from(&preview_token);
+            self.separate_bindings = None;
+        }
+        if token_changed || self.completed.is_some_and(|at| at.elapsed() >= RETRY_AFTER) {
             self.examined.clear();
             self.submitted = false;
             self.completed = None;
@@ -112,14 +136,34 @@ impl Progress {
             return Ok(IDLE);
         }
 
-        // Even when a scan cannot supply any keys, the broker can independently
-        // settle its saved receipt and mark owners absent from a complete inventory.
-        let sources = selectable_sources(facts, None);
-        let keys = sources
-            .and_then(|sources| {
-                self.window(connection.endpoint, &endpoint_hash, &bindings, sources)
-            })
-            .unwrap_or_default();
+        let bindings = match bindings {
+            ScanBindings::Inline(ref bindings) => {
+                self.separate_bindings = None;
+                bindings.as_slice()
+            }
+            ScanBindings::Separate(Separate::Separate) => {
+                if self.separate_bindings.is_none() {
+                    let ledger: BindingLedger = broker.scan_bindings().await?;
+                    if ledger.version != 2
+                        || ledger.preview_token != preview_token
+                        || ledger.bindings.len() > MAX_BINDINGS
+                    {
+                        return Err(BrokerError::InvalidResponse);
+                    }
+                    self.separate_bindings = Some(ledger.bindings);
+                }
+                self.separate_bindings
+                    .as_deref()
+                    .ok_or(BrokerError::InvalidResponse)?
+            }
+        };
+        // Invalid facts can still allow maintenance, but every request, including an
+        // empty one, requires a valid binding ledger from this exact scan.
+        let sources = selectable_sources(facts, None).unwrap_or_default();
+        let Some(keys) = self.window(connection.endpoint, &endpoint_hash, bindings, sources) else {
+            self.separate_bindings = None;
+            return Err(BrokerError::InvalidResponse);
+        };
         if keys.is_empty() && !pending && self.submitted {
             self.completed.get_or_insert_with(Instant::now);
             self.batches = 0;
@@ -144,7 +188,7 @@ impl Progress {
             if self.batches < MAX_FAST_BATCHES {
                 return Ok(NEXT_BATCH);
             }
-        } else if keys.is_empty() && !applied.pending {
+        } else if !applied.pending {
             self.completed.get_or_insert_with(Instant::now);
         }
         self.batches = 0;

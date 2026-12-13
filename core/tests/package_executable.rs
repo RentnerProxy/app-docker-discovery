@@ -33,6 +33,7 @@ const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
 const HANDOFF_PATH: &str = "/platform/v1/legacy-handoffs/docker-discovery";
 const OBSERVATIONS_PATH: &str = "/platform/v1/docker-discovery/observations";
 const SCAN_PATH: &str = "/platform/v1/docker-discovery/scan";
+const SCAN_BINDINGS_PATH: &str = "/platform/v1/docker-discovery/scan-bindings";
 const RECONCILE_PATH: &str = "/platform/v1/docker-discovery/reconcile";
 const CONTEXT_PATH: &str = "/platform/v1/context";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -413,6 +414,82 @@ fn source_key(source: &str) -> String {
         })
 }
 
+fn ledger(preview: &Value, bindings: Vec<Value>) -> Value {
+    json!({"version":2, "previewToken":preview["previewToken"], "bindings":bindings})
+}
+
+#[tokio::test]
+async fn v2_reads_a_full_binding_ledger_once_and_idles_when_the_token_is_complete() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    let mut preview = scan();
+    preview["bindings"] = json!("separate");
+    let mut bindings = vec![owner()];
+    bindings.extend((1_u32..1024).map(|id| {
+        json!({
+            "key":format!("{id:064x}"),
+            "sourceId":format!("name:saved-{id}"),
+            "hostId":format!("0193c005-0000-7000-8000-{id:012x}"),
+            "state":"detached"
+        })
+    }));
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(SCAN_BINDINGS_PATH, None, ledger(&preview, bindings))
+        .await;
+    expect_reconcile(&fixture, &preview, &[KEY.into()], false).await;
+    fixture.control(SCAN_PATH, None, preview).await;
+    assert!(
+        timeout(Duration::from_millis(250), fixture.core.accept())
+            .await
+            .is_err(),
+        "a completed scan must neither reload the ledger nor send another reconciliation"
+    );
+}
+
+#[tokio::test]
+async fn v2_empty_reconcile_requires_matching_bindings_and_cannot_downgrade() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    let mut preview = scan();
+    preview["bindings"] = json!("separate");
+    preview["facts"] = json!([]);
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    let mut stale = ledger(&preview, vec![owner()]);
+    stale["previewToken"] = json!("e".repeat(64));
+    fixture.control(SCAN_BINDINGS_PATH, None, stale).await;
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    missing_route(&fixture, SCAN_BINDINGS_PATH, "operationNotFound").await;
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(SCAN_BINDINGS_PATH, None, ledger(&preview, vec![owner()]))
+        .await;
+    expect_reconcile(&fixture, &preview, &[], false).await;
+}
+
+#[tokio::test]
+async fn v2_rejects_missing_and_over_limit_bindings_before_selecting_keys() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    let mut preview = scan();
+    preview.as_object_mut().unwrap().remove("bindings");
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    preview["bindings"] = json!("separate");
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(
+            SCAN_BINDINGS_PATH,
+            None,
+            ledger(&preview, vec![owner(); 1025]),
+        )
+        .await;
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(SCAN_BINDINGS_PATH, None, ledger(&preview, vec![owner()]))
+        .await;
+    expect_reconcile(&fixture, &preview, &[KEY.into()], false).await;
+}
+
 #[tokio::test]
 async fn v2_uses_app_observations_and_never_downgrades_after_accepting_a_scan() {
     let fixture = Fixture::new(BootstrapSource::Provider).await;
@@ -446,12 +523,18 @@ async fn v2_noops_advance_the_window_and_preserve_the_position_on_a_new_token() 
         facts.push(row);
     }
     keys.sort_unstable();
-    preview["bindings"] = json!([]);
+    preview["bindings"] = json!("separate");
     preview["facts"] = json!(facts);
     fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(SCAN_BINDINGS_PATH, None, ledger(&preview, vec![]))
+        .await;
     expect_reconcile(&fixture, &preview, &keys[..16], false).await;
     preview["previewToken"] = json!("e".repeat(64));
     fixture.control(SCAN_PATH, None, preview.clone()).await;
+    fixture
+        .control(SCAN_BINDINGS_PATH, None, ledger(&preview, vec![]))
+        .await;
     let next: Vec<_> = keys[16..].iter().chain(&keys[..12]).cloned().collect();
     expect_reconcile(&fixture, &preview, &next, false).await;
     fixture.control(SCAN_PATH, None, preview.clone()).await;

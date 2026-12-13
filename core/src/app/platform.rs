@@ -18,6 +18,7 @@ const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
 const PLAN_PATH: &str = "/platform/v1/docker-discovery/plan";
 const OBSERVATIONS_PATH: &str = "/platform/v1/docker-discovery/observations";
 const SCAN_PATH: &str = "/platform/v1/docker-discovery/scan";
+const SCAN_BINDINGS_PATH: &str = "/platform/v1/docker-discovery/scan-bindings";
 const RECONCILE_PATH: &str = "/platform/v1/docker-discovery/reconcile";
 const APPLY_PATH: &str = "/platform/v1/docker-discovery/apply";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
@@ -97,6 +98,11 @@ impl InventoryClient {
 
     pub(super) async fn scan(&self) -> Result<Option<Bytes>, BrokerError> {
         self.optional_read(SCAN_PATH).await
+    }
+
+    pub(super) async fn scan_bindings<T: DeserializeOwned>(&self) -> Result<T, BrokerError> {
+        let bytes = self.read(SCAN_BINDINGS_PATH).await?;
+        serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
     }
 
     async fn optional_read(&self, path: &str) -> Result<Option<Bytes>, BrokerError> {
