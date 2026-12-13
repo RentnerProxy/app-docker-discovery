@@ -190,7 +190,7 @@ async fn reconcile(
         progress.after = None;
         progress.batches = 0;
     }
-    let keys = next_keys(
+    let mut keys = next_keys(
         connection.endpoint,
         &endpoint_hash,
         &bindings,
@@ -202,8 +202,8 @@ async fn reconcile(
         return Ok(IDLE);
     }
     if !keys.is_empty() {
-        match broker.observations().await? {
-            Some(Observations::Active {
+        let accepted = match broker.observations().await {
+            Ok(Some(Observations::Active {
                 version: 1,
                 connection_id: ConnectionId::PlatformDocker,
                 digest: receipt,
@@ -213,24 +213,30 @@ async fn reconcile(
                 preview_token: preview,
                 candidate_digest,
                 facts,
-            }) if receipt == digest
+            })) if receipt == digest
                 && connector == connector_revision
                 && endpoint == endpoint_hash
                 && observed_revision == revision
                 && preview == preview_token =>
             {
                 progress.observation_support = true;
-                let eligible = verified_sources(facts, &candidate_digest)
-                    .ok_or(BrokerError::InvalidResponse)?;
-                if candidates
-                    .iter()
-                    .any(|change| !eligible.contains(&change.source_id))
-                {
-                    return Err(BrokerError::InvalidResponse);
-                }
+                verified_sources(facts, &candidate_digest).is_some_and(|eligible| {
+                    candidates
+                        .iter()
+                        .all(|change| eligible.contains(&change.source_id))
+                })
             }
-            None if !progress.observation_support => {}
-            _ => return Err(BrokerError::InvalidResponse),
+            Ok(None) => !progress.observation_support,
+            Err(error @ (BrokerError::Denied | BrokerError::StaleGeneration)) => return Err(error),
+            _ => false,
+        };
+        if !accepted {
+            if !pending {
+                return Err(BrokerError::InvalidResponse);
+            }
+            // The plan may carry a saved runtime receipt or registry maintenance.
+            // Platform revalidates it independently of any new host selection.
+            keys.clear();
         }
     }
     let request = Apply {

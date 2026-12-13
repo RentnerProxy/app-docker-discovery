@@ -318,6 +318,10 @@ fn observations() -> Value {
 }
 
 async fn offer_plan(fixture: &Fixture) {
+    offer_plan_with_maintenance(fixture, false).await;
+}
+
+async fn offer_plan_with_maintenance(fixture: &Fixture, pending: bool) {
     let token = "d".repeat(64);
     fixture
         .control(
@@ -326,7 +330,7 @@ async fn offer_plan(fixture: &Fixture) {
             json!({
                 "state":"active","digest":DIGEST,"connectionId":"platform-docker",
                 "connectorRevision":1,"endpointHash":"b".repeat(64),"endpointKind":"origin",
-                "revision":44,"previewToken":token,"bindings":[owner()],"pending":false,
+                "revision":44,"previewToken":token,"bindings":[owner()],"pending":pending,
                 "candidates":[{"key":KEY,"sourceId":"compose:demo/web","hostId":HOST_ID}]
             }),
         )
@@ -377,6 +381,45 @@ async fn older_gateways_must_explicitly_report_an_unknown_operation() {
     offer_plan(&fixture).await;
     missing_operation(&fixture, "operationNotFound").await;
     expect_apply(&fixture).await;
+}
+
+#[tokio::test]
+async fn observation_outage_can_only_settle_existing_maintenance() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    offer_plan_with_maintenance(&fixture, true).await;
+    timeout(
+        TEST_TIMEOUT,
+        fixture.exchange(
+            Method::GET,
+            OBSERVATIONS_PATH,
+            None,
+            StatusCode::SERVICE_UNAVAILABLE,
+            Bytes::new(),
+        ),
+    )
+    .await
+    .expect("worker requests observations");
+    fixture
+        .control(
+            "/platform/v1/docker-discovery/apply",
+            Some(json!({"keys":[],"revision":44,"previewToken":"d".repeat(64)})),
+            json!({"attempted":0,"pending":false}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_supported_broker_cannot_downgrade_after_a_digest_mismatch() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    offer_plan(&fixture).await;
+    let mut changed = observations();
+    changed["candidateDigest"] = json!("c".repeat(64));
+    fixture.control(OBSERVATIONS_PATH, None, changed).await;
+    offer_plan(&fixture).await;
+    missing_operation(&fixture, "operationNotFound").await;
+    expect_selected_update(&fixture).await;
 }
 
 #[tokio::test]
