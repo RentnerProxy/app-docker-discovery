@@ -2,6 +2,8 @@
 
 #[cfg(unix)]
 mod app;
+#[cfg(any(unix, test))]
+mod facts;
 mod labels;
 mod observation;
 pub mod reconciliation;

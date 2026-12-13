@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
 use crate::{
-    MAX_CONTAINERS, labels,
+    MAX_CONTAINERS,
+    facts::{Fact, verified_sources},
+    labels,
     reconciliation::{
         BindingState, ConnectionRevision, EndpointKey, MAX_BINDINGS, SourceBinding,
         bindings::{match_bindings, registry_key},
@@ -57,6 +59,27 @@ enum EndpointKind {
 }
 
 #[derive(Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Observations {
+    Active {
+        version: u8,
+        digest: String,
+        connection_id: ConnectionId,
+        connector_revision: u32,
+        endpoint_hash: String,
+        revision: u32,
+        preview_token: String,
+        candidate_digest: String,
+        facts: Vec<Fact>,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Change {
     key: String,
@@ -82,6 +105,7 @@ struct Applied {
 
 #[derive(Default)]
 struct Progress {
+    observation_support: bool,
     connection: Option<ConnectionRevision>,
     after: Option<String>,
     batches: usize,
@@ -166,7 +190,7 @@ async fn reconcile(
         progress.after = None;
         progress.batches = 0;
     }
-    let keys = next_keys(
+    let mut keys = next_keys(
         connection.endpoint,
         &endpoint_hash,
         &bindings,
@@ -176,6 +200,44 @@ async fn reconcile(
     if keys.is_empty() && !pending {
         progress.batches = 0;
         return Ok(IDLE);
+    }
+    if !keys.is_empty() {
+        let accepted = match broker.observations().await {
+            Ok(Some(Observations::Active {
+                version: 1,
+                connection_id: ConnectionId::PlatformDocker,
+                digest: receipt,
+                connector_revision: connector,
+                endpoint_hash: endpoint,
+                revision: observed_revision,
+                preview_token: preview,
+                candidate_digest,
+                facts,
+            })) if receipt == digest
+                && connector == connector_revision
+                && endpoint == endpoint_hash
+                && observed_revision == revision
+                && preview == preview_token =>
+            {
+                progress.observation_support = true;
+                verified_sources(facts, &candidate_digest).is_some_and(|eligible| {
+                    candidates
+                        .iter()
+                        .all(|change| eligible.contains(&change.source_id))
+                })
+            }
+            Ok(None) => !progress.observation_support,
+            Err(error @ (BrokerError::Denied | BrokerError::StaleGeneration)) => return Err(error),
+            _ => false,
+        };
+        if !accepted {
+            if !pending {
+                return Err(BrokerError::InvalidResponse);
+            }
+            // The plan may carry a saved runtime receipt or registry maintenance.
+            // Platform revalidates it independently of any new host selection.
+            keys.clear();
+        }
     }
     let request = Apply {
         preview_token: &preview_token,
