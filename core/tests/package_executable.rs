@@ -13,6 +13,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::{
     io::AsyncWriteExt,
@@ -31,6 +32,8 @@ const APP_PATH: &str = "/app/v1/api/read-inventory";
 const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
 const HANDOFF_PATH: &str = "/platform/v1/legacy-handoffs/docker-discovery";
 const OBSERVATIONS_PATH: &str = "/platform/v1/docker-discovery/observations";
+const SCAN_PATH: &str = "/platform/v1/docker-discovery/scan";
+const RECONCILE_PATH: &str = "/platform/v1/docker-discovery/reconcile";
 const CONTEXT_PATH: &str = "/platform/v1/context";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -322,6 +325,7 @@ async fn offer_plan(fixture: &Fixture) {
 }
 
 async fn offer_plan_with_maintenance(fixture: &Fixture, pending: bool) {
+    missing_route(fixture, SCAN_PATH, "operationNotFound").await;
     let token = "d".repeat(64);
     fixture
         .control(
@@ -356,11 +360,15 @@ async fn expect_selected_update(fixture: &Fixture) {
 }
 
 async fn missing_operation(fixture: &Fixture, code: &str) {
+    missing_route(fixture, OBSERVATIONS_PATH, code).await;
+}
+
+async fn missing_route(fixture: &Fixture, path: &str, code: &str) {
     timeout(
         TEST_TIMEOUT,
         fixture.exchange(
             Method::GET,
-            OBSERVATIONS_PATH,
+            path,
             None,
             StatusCode::NOT_FOUND,
             json!({"status":404, "type":format!("urn:rentnerproxy:problem:{code}"),"code":code})
@@ -369,7 +377,99 @@ async fn missing_operation(fixture: &Fixture, code: &str) {
         ),
     )
     .await
-    .expect("worker requests observations");
+    .unwrap_or_else(|_| panic!("worker requests {path}"));
+}
+
+fn scan() -> Value {
+    json!({
+        "state":"active","version":2,"digest":DIGEST,"connectionId":"platform-docker",
+        "connectorRevision":1,"endpointHash":"b".repeat(64),"endpointKind":"origin",
+        "revision":44,"previewToken":"d".repeat(64),
+        "bindings":[owner()],"facts":observations()["facts"],"pending":false
+    })
+}
+
+async fn expect_reconcile(fixture: &Fixture, preview: &Value, keys: &[String], pending: bool) {
+    fixture
+        .control(
+            RECONCILE_PATH,
+            Some(json!({
+                "keys":keys,"revision":preview["revision"],"previewToken":preview["previewToken"]
+            })),
+            json!({"attempted":keys.len(),"pending":pending}),
+        )
+        .await;
+}
+
+fn source_key(source: &str) -> String {
+    let claim = serde_json::to_vec(&("b".repeat(64), source)).unwrap();
+    use std::fmt::Write;
+
+    Sha256::digest(claim)
+        .into_iter()
+        .fold(String::with_capacity(64), |mut output, byte| {
+            write!(output, "{byte:02x}").unwrap();
+            output
+        })
+}
+
+#[tokio::test]
+async fn v2_uses_app_observations_and_never_downgrades_after_accepting_a_scan() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    // A generic 404 cannot authorize the legacy route, even on the first attempt.
+    missing_route(&fixture, SCAN_PATH, "notFound").await;
+    let mut preview = scan();
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    expect_reconcile(&fixture, &preview, &[KEY.into()], false).await;
+    // Once v2 replies, even an exact operationNotFound must not downgrade.
+    missing_route(&fixture, SCAN_PATH, "operationNotFound").await;
+    preview["previewToken"] = json!("e".repeat(64));
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    expect_reconcile(&fixture, &preview, &[KEY.into()], false).await;
+}
+
+#[tokio::test]
+async fn v2_noops_advance_the_window_and_preserve_the_position_on_a_new_token() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    let mut preview = scan();
+    let mut keys = Vec::new();
+    let mut facts = Vec::new();
+    for index in 0..20 {
+        let mut row = preview["facts"][0].clone();
+        let name = format!("site-{index}");
+        row["containerId"] = json!(format!("{index:064x}"));
+        row["source"] = json!({"kind":"name","value":name});
+        row["domains"] = json!([format!("{name}.example.test")]);
+        keys.push(source_key(&format!("name:{name}")));
+        facts.push(row);
+    }
+    keys.sort_unstable();
+    preview["bindings"] = json!([]);
+    preview["facts"] = json!(facts);
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    expect_reconcile(&fixture, &preview, &keys[..16], false).await;
+    preview["previewToken"] = json!("e".repeat(64));
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    let next: Vec<_> = keys[16..].iter().chain(&keys[..12]).cloned().collect();
+    expect_reconcile(&fixture, &preview, &next, false).await;
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    expect_reconcile(&fixture, &preview, &keys[12..16], false).await;
+}
+
+#[tokio::test]
+async fn v2_conflicting_or_unusable_sources_allow_only_empty_maintenance() {
+    let fixture = Fixture::new(BootstrapSource::Provider).await;
+    fixture.control(HANDOFF_PATH, None, receipt()).await;
+    let mut preview = scan();
+    let mut stopped = preview["facts"][0].clone();
+    stopped["containerId"] = json!("f".repeat(64));
+    stopped["running"] = json!(false);
+    preview["facts"].as_array_mut().unwrap().push(stopped);
+    fixture.control(SCAN_PATH, None, preview.clone()).await;
+    // An initial empty selection also gives Platform a chance to settle orphans.
+    expect_reconcile(&fixture, &preview, &[], false).await;
 }
 
 #[tokio::test]

@@ -208,7 +208,15 @@ impl Fact {
 
 /// Validate the complete broker projection before exposing any selectable sources.
 pub(crate) fn verified_sources(facts: Vec<Fact>, expected_hash: &str) -> Option<BTreeSet<String>> {
-    if facts.len() > MAX_CONTAINERS || !labels::hex_digest(expected_hash) {
+    selectable_sources(facts, Some(expected_hash))
+}
+
+/// Interpret a complete observation. Only v1 requires agreement with a legacy candidate digest.
+pub(crate) fn selectable_sources(
+    facts: Vec<Fact>,
+    expected_hash: Option<&str>,
+) -> Option<BTreeSet<String>> {
+    if facts.len() > MAX_CONTAINERS || expected_hash.is_some_and(|hash| !labels::hex_digest(hash)) {
         return None;
     }
     let mut rows: Vec<_> = facts
@@ -242,7 +250,8 @@ pub(crate) fn verified_sources(facts: Vec<Fact>, expected_hash: &str) -> Option<
         })
         .collect();
     let encoded = serde_json::to_vec(&projection).ok()?;
-    if encoded.len() > MAX_CANDIDATE_BYTES || hex_digest(&Sha256::digest(encoded)) != expected_hash
+    if encoded.len() > MAX_CANDIDATE_BYTES
+        || expected_hash.is_some_and(|hash| hex_digest(&Sha256::digest(encoded)) != hash)
     {
         return None;
     }
