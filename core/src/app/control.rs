@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
 use crate::{
-    MAX_CONTAINERS, labels,
+    MAX_CONTAINERS,
+    facts::{Fact, verified_sources},
+    labels,
     reconciliation::{
         BindingState, ConnectionRevision, EndpointKey, MAX_BINDINGS, SourceBinding,
         bindings::{match_bindings, registry_key},
@@ -57,6 +59,27 @@ enum EndpointKind {
 }
 
 #[derive(Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Observations {
+    Active {
+        version: u8,
+        digest: String,
+        connection_id: ConnectionId,
+        connector_revision: u32,
+        endpoint_hash: String,
+        revision: u32,
+        preview_token: String,
+        candidate_digest: String,
+        facts: Vec<Fact>,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Change {
     key: String,
@@ -82,6 +105,7 @@ struct Applied {
 
 #[derive(Default)]
 struct Progress {
+    observation_support: bool,
     connection: Option<ConnectionRevision>,
     after: Option<String>,
     batches: usize,
@@ -176,6 +200,38 @@ async fn reconcile(
     if keys.is_empty() && !pending {
         progress.batches = 0;
         return Ok(IDLE);
+    }
+    if !keys.is_empty() {
+        match broker.observations().await? {
+            Some(Observations::Active {
+                version: 1,
+                connection_id: ConnectionId::PlatformDocker,
+                digest: receipt,
+                connector_revision: connector,
+                endpoint_hash: endpoint,
+                revision: observed_revision,
+                preview_token: preview,
+                candidate_digest,
+                facts,
+            }) if receipt == digest
+                && connector == connector_revision
+                && endpoint == endpoint_hash
+                && observed_revision == revision
+                && preview == preview_token =>
+            {
+                progress.observation_support = true;
+                let eligible = verified_sources(facts, &candidate_digest)
+                    .ok_or(BrokerError::InvalidResponse)?;
+                if candidates
+                    .iter()
+                    .any(|change| !eligible.contains(&change.source_id))
+                {
+                    return Err(BrokerError::InvalidResponse);
+                }
+            }
+            None if !progress.observation_support => {}
+            _ => return Err(BrokerError::InvalidResponse),
+        }
     }
     let request = Apply {
         preview_token: &preview_token,

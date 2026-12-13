@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "id": "rentnerproxy.docker-discovery",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "display": {
     "name": "Docker Discovery",
     "summary": "Discover opted-in Docker workloads and synchronize their proxy hosts.",

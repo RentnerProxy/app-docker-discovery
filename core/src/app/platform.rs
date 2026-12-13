@@ -16,6 +16,7 @@ use super::inventory::Inventory;
 
 const INVENTORY_PATH: &str = "/platform/v1/docker-inventory";
 const PLAN_PATH: &str = "/platform/v1/docker-discovery/plan";
+const OBSERVATIONS_PATH: &str = "/platform/v1/docker-discovery/observations";
 const APPLY_PATH: &str = "/platform/v1/docker-discovery/apply";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const READ_DEADLINE: Duration = Duration::from_secs(3);
@@ -85,6 +86,18 @@ impl InventoryClient {
         serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
     }
 
+    pub(super) async fn observations<T: DeserializeOwned>(&self) -> Result<Option<T>, BrokerError> {
+        let bytes = timeout(
+            READ_DEADLINE,
+            self.exchange(Method::GET, OBSERVATIONS_PATH, None),
+        )
+        .await
+        .map_err(|_| BrokerError::Unavailable)??;
+        bytes
+            .map(|value| serde_json::from_slice(&value).map_err(|_| BrokerError::InvalidResponse))
+            .transpose()
+    }
+
     pub(super) async fn apply<T: DeserializeOwned>(
         &self,
         request: &impl Serialize,
@@ -97,13 +110,15 @@ impl InventoryClient {
         )
         .await
         .map_err(|_| BrokerError::Unavailable)??;
-        serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)
+        serde_json::from_slice(&bytes.ok_or(BrokerError::InvalidResponse)?)
+            .map_err(|_| BrokerError::InvalidResponse)
     }
 
     async fn read(&self, path: &str) -> Result<Bytes, BrokerError> {
         timeout(READ_DEADLINE, self.exchange(Method::GET, path, None))
             .await
-            .map_err(|_| BrokerError::Unavailable)?
+            .map_err(|_| BrokerError::Unavailable)??
+            .ok_or(BrokerError::InvalidResponse)
     }
 
     async fn exchange(
@@ -111,7 +126,7 @@ impl InventoryClient {
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
-    ) -> Result<Bytes, BrokerError> {
+    ) -> Result<Option<Bytes>, BrokerError> {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
@@ -139,32 +154,52 @@ impl InventoryClient {
             .send_request(request)
             .await
             .map_err(|_| BrokerError::Unavailable)?;
-        match response.status() {
-            StatusCode::OK => {}
+        let missing_route = match response.status() {
+            StatusCode::OK => false,
+            StatusCode::NOT_FOUND if path == OBSERVATIONS_PATH => true,
             StatusCode::UNAUTHORIZED | StatusCode::PRECONDITION_FAILED => {
                 return Err(BrokerError::StaleGeneration);
             }
             StatusCode::FORBIDDEN => return Err(BrokerError::Denied),
             _ => return Err(BrokerError::Unavailable),
-        }
+        };
 
         let mut types = response.headers().get_all(CONTENT_TYPE).iter();
+        let expected = if missing_route {
+            "application/problem+json"
+        } else {
+            "application/json"
+        };
         let json = types.next().is_some_and(|value| {
             value.to_str().is_ok_and(|value| {
                 value
                     .split(';')
                     .next()
-                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case(expected))
             })
         });
         if !json || types.next().is_some() {
             return Err(BrokerError::InvalidResponse);
         }
-        Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+        let bytes = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
             .map(|body| body.to_bytes())
-            .map_err(|_| BrokerError::InvalidResponse)
+            .map_err(|_| BrokerError::InvalidResponse)?;
+        if missing_route {
+            // Only the private IPC dispatcher's explicit unknown-operation reply indicates
+            // an older Platform. Transport errors and permission failures must fail closed.
+            let problem: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| BrokerError::InvalidResponse)?;
+            if problem["status"] == 404
+                && problem["code"] == "operationNotFound"
+                && problem["type"] == "urn:rentnerproxy:problem:operationNotFound"
+            {
+                return Ok(None);
+            }
+            return Err(BrokerError::InvalidResponse);
+        }
+        Ok(Some(bytes))
     }
 }
 
